@@ -79,6 +79,7 @@ class MainActivity : FlutterActivity() {
         EventChannel(messenger, CHANNEL_STATUS).setStreamHandler(object : EventChannel.StreamHandler {
             override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
                 manager.attachStatusSink(events)
+                executor.execute { manager.refreshAndEmitStatus(restoreFromPrefs = false) }
             }
             override fun onCancel(arguments: Any?) {
                 manager.detachStatusSink()

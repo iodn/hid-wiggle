@@ -58,7 +58,7 @@ class GadgetForegroundService : Service() {
             // Always use a framework icon to avoid missing-resource issues.
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle(title)
-            .setContentText("USB gadget is active. Tap to open GadgetFS.")
+            .setContentText("USB gadget is active. Tap to open HIDWiggle.")
             .setOngoing(true)
             .setOnlyAlertOnce(true)
 
@@ -82,7 +82,7 @@ class GadgetForegroundService : Service() {
             if (existing == null) {
                 val channel = NotificationChannel(
                     channelId,
-                    "GadgetFS",
+                    "HIDWiggle",
                     NotificationManager.IMPORTANCE_LOW
                 )
                 channel.description = "Keeps the USB gadget active while running in the background."
