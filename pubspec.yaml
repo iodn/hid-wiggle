@@ -35,6 +35,7 @@ dependencies:
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^2.0.0
   dynamic_color: ^2.1.0
+  material_ui: ^1.11.1
   flutter_riverpod: ^3.5.0
   go_router: ^18.1.4
   intl: ^0.20.3
