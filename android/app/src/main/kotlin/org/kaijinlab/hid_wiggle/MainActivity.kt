@@ -17,8 +17,17 @@ import java.util.concurrent.Executors
 class MainActivity : FlutterActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor()
+    private var updateChannel: UpdateChannel? = null
     private lateinit var logBus: LogBus
     private lateinit var manager: GadgetManager
+
+    override fun onResume() {
+        super.onResume()
+        if (::manager.isInitialized) executor.execute {
+            try { manager.refreshAndEmitStatus(restoreFromPrefs = false) }
+            catch (failure: Throwable) { logBus.logError("usb", failure.message ?: "USB refresh failed.") }
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -28,6 +37,9 @@ class MainActivity : FlutterActivity() {
         manager = backend.manager
 
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        updateChannel = UpdateChannel(this, messenger, executor) {
+            manager.getStatusSnapshot().state == "IDLE"
+        }
 
         MethodChannel(messenger, CHANNEL_METHODS).setMethodCallHandler { call, result ->
             when (call.method) {
@@ -38,13 +50,17 @@ class MainActivity : FlutterActivity() {
                 "getDiagnostics" -> runAsync(result) { manager.getDiagnostics() }
                 "activateProfile" -> {
                     val map = call.arguments as? Map<*, *> ?: emptyMap<String, Any>()
-                    runAsync(result) { manager.activate(map); null }
+                    runAsync(result) { manager.activate(map); manager.requireSessionState("ACTIVE"); null }
                 }
-                "deactivate" -> runAsync(result) { manager.deactivate(); null }
-                "panicStop" -> runAsync(result) { manager.panicStop(); null }
+                "deactivate" -> runAsync(result) { manager.deactivate(); manager.requireSessionState("IDLE"); null }
+                "panicStop" -> runAsync(result) { manager.panicStop(); manager.requireSessionState("IDLE"); null }
+                "setMovementAwake" -> {
+                    val active = (call.arguments as? Map<*, *>)?.get("active") == true
+                    runAsync(result) { manager.setMovementAwake(active); null }
+                }
                 "testMouseMove" -> {
                     val args = (call.arguments as? Map<*, *>) ?: emptyMap<String, Any>()
-                    val dx = (args["dx"] as? Number)?.toInt() ?: 8
+                    val dx = (args["dx"] as? Number)?.toInt() ?: 0
                     val dy = (args["dy"] as? Number)?.toInt() ?: 0
                     val wheel = (args["wheel"] as? Number)?.toInt() ?: 0
                     val buttons = (args["buttons"] as? Number)?.toInt() ?: 0
@@ -132,6 +148,17 @@ class MainActivity : FlutterActivity() {
                 mainHandler.post { result.error("ERR", t.message, null) }
             }
         }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        updateChannel?.onNewIntent(intent)
+    }
+
+    override fun onDestroy() {
+        updateChannel?.close()
+        super.onDestroy()
     }
 
     companion object {

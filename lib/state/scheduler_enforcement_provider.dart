@@ -5,6 +5,7 @@ import '../core/models/schedule_settings.dart';
 import '../core/models/time_window.dart';
 import '../core/platform/device_state_providers.dart';
 import 'app_settings_controller.dart';
+import 'test_mode_controller.dart';
 
 @immutable
 class SchedulerDeviceSignals {
@@ -21,16 +22,16 @@ class SchedulerDeviceSignals {
   });
 
   const SchedulerDeviceSignals.unsupported()
-      : supported = false,
-        screenOff = false,
-        charging = false,
-        batteryLow = false;
+    : supported = false,
+      screenOff = false,
+      charging = false,
+      batteryLow = false;
 }
 
 final schedulerDeviceSignalsProvider = Provider<SchedulerDeviceSignals>((ref) {
   final deviceState = ref.watch(deviceStateProvider);
   return SchedulerDeviceSignals(
-    supported: true,
+    supported: deviceState.available,
     screenOff: !deviceState.screenOn,
     charging: deviceState.charging,
     batteryLow: deviceState.batteryLow,
@@ -47,6 +48,15 @@ class JigglerActivatedAt extends Notifier<DateTime?> {
 
 final jigglerActivatedAtProvider =
     NotifierProvider<JigglerActivatedAt, DateTime?>(JigglerActivatedAt.new);
+
+class ScheduleWindowOverride extends Notifier<bool> {
+  @override
+  bool build() => false;
+  void set(bool value) => state = value;
+}
+
+final scheduleWindowOverrideProvider =
+    NotifierProvider<ScheduleWindowOverride, bool>(ScheduleWindowOverride.new);
 
 @immutable
 class SchedulerEnforcement {
@@ -75,12 +85,15 @@ class SchedulerEnforcement {
     required ScheduleSettings settings,
     required DateTime? activatedAt,
     required SchedulerDeviceSignals signals,
+    bool manualControl = false,
+    bool ignoreWindow = false,
   }) {
     final within = _isWithinAnyWindow(now, settings.windows);
     final reasons = <String>[];
-    var shouldPause = false;
+    var shouldPause = manualControl;
+    if (manualControl) reasons.add('Manual mouse control');
 
-    if (settings.windows.isNotEmpty && !within) {
+    if (!ignoreWindow && settings.windows.isNotEmpty && !within) {
       shouldPause = true;
       reasons.add('Outside scheduled window');
     }
@@ -91,6 +104,8 @@ class SchedulerEnforcement {
             settings.pauseWhenBatteryLow) &&
         !signals.supported) {
       hasUnimplementedSignals = true;
+      shouldPause = true;
+      reasons.add('Device status unavailable');
     } else if (signals.supported) {
       if (settings.pauseWhenScreenOff && signals.screenOff) {
         shouldPause = true;
@@ -129,7 +144,7 @@ class SchedulerEnforcement {
       nextWakeDelay = Duration.zero;
     } else if (shouldPause) {
       final candidates = <Duration>[];
-      if (settings.windows.isNotEmpty && !within) {
+      if (!ignoreWindow && settings.windows.isNotEmpty && !within) {
         final nextStart = _nextWindowStart(now, settings.windows);
         if (nextStart != null && nextStart.isAfter(now)) {
           candidates.add(nextStart.difference(now));
@@ -190,6 +205,8 @@ final schedulerEnforcementProvider = Provider<SchedulerEnforcement>((ref) {
     settings: scheduler,
     activatedAt: activatedAt,
     signals: signals,
+    manualControl: ref.watch(manualMouseControlProvider),
+    ignoreWindow: ref.watch(scheduleWindowOverrideProvider),
   );
 });
 
@@ -213,8 +230,6 @@ bool _isWithinAnyWindow(DateTime now, List<TimeWindow> windows) {
     } else if (start > end) {
       if (w.days.contains(nowDay) && minute >= start) return true;
       if (w.days.contains(prevDay) && minute < end) return true;
-    } else {
-      if (w.days.contains(nowDay) && minute == start) return true;
     }
   }
   return false;

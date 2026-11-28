@@ -7,234 +7,227 @@ import '../core/models/jiggle_config.dart';
 import '../core/platform/gadget_channel.dart';
 import '../core/platform/gadget_providers.dart';
 import '../core/services/movement_patterns.dart';
+import '../core/services/motion_frames.dart';
 import 'app_settings_controller.dart';
 import 'scheduler_enforcement_provider.dart';
 
+class JigglerError extends Notifier<String?> {
+  @override
+  String? build() => null;
+  void set(String? message) => state = message;
+}
+
+final jigglerErrorProvider = NotifierProvider<JigglerError, String?>(
+  JigglerError.new,
+);
+
 final jigglerControllerProvider = Provider<JigglerController>((ref) {
-  final ctrl = JigglerController._(ref);
-  ref.onDispose(ctrl.dispose);
-  ctrl._bind();
-  return ctrl;
+  final controller = JigglerController._(ref);
+  scheduleMicrotask(() {
+    if (ref.mounted) controller._bind();
+  });
+  ref.onDispose(controller.dispose);
+  return controller;
 });
 
 class JigglerController {
-  static const int _minTickMs = 80;
-  static const int _hidMin = -127;
-  static const int _hidMax = 127;
-  static const int _warmupDelayMs = 350;
-  static const int _maxBackoffMs = 5000;
-  static const int _maxConsecutiveFailures = 25;
-
   final Ref _ref;
   final Random _rng = Random();
-
+  final Stopwatch _clock = Stopwatch()..start();
+  bool? _awake;
+  int _heartbeatAt = 0;
   Timer? _timer;
+  Timer? _frameTimer;
+  Completer<void>? _frameWait;
+  int? _pendingDelay;
   bool _disposed = false;
-
+  bool _inFlight = false;
+  bool _settingsReady = false;
+  int _generation = 0;
+  int _failures = 0;
+  ProviderSubscription<SchedulerEnforcement>? _enforcementSub;
   GadgetStatus _status = GadgetStatus.defaults();
   JiggleConfig _cfg = JiggleConfig.defaults();
-
   late MovementPattern _pattern;
-  String _patternId = 'micro';
-
-  int _consecutiveFailures = 0;
-  DateTime? _lastActivatedAt;
-
-  ProviderSubscription<SchedulerEnforcement>? _enforcementSub;
 
   JigglerController._(this._ref) {
-    _pattern = MovementPatternFactory.create(_patternId, _rng);
+    _pattern = MovementPatternFactory.create(_cfg.patternId, _rng);
   }
 
   void _bind() {
-    _ref.listen<AsyncValue<GadgetStatus>>(
-      gadgetStatusProvider,
-      (prev, next) {
-        final s = next.asData?.value;
-        if (s == null) return;
-
-        final prevState = _status.state;
-        _status = s;
-
-        if (_status.state == 'ACTIVE') {
-          if (prevState != 'ACTIVE') {
-            _consecutiveFailures = 0;
-            _lastActivatedAt = DateTime.now();
-            _ref.read(jigglerActivatedAtProvider.notifier).state = _lastActivatedAt;
-
-            _enforcementSub ??= _ref.listen<SchedulerEnforcement>(
-              schedulerEnforcementProvider,
-              (p, n) {},
-              fireImmediately: true,
-            );
-
-            _ensureRunning(reschedule: true, warmup: true);
-            return;
-          }
-
-          _ensureRunning();
-        } else {
-          _consecutiveFailures = 0;
-          _lastActivatedAt = null;
-          _ref.read(jigglerActivatedAtProvider.notifier).state = null;
-
-          _enforcementSub?.close();
-          _enforcementSub = null;
-
-          _stopTimer();
-        }
-      },
-      fireImmediately: true,
-    );
-
-    _ref.listen(
-      appSettingsControllerProvider,
-      (prev, next) {
-        final settings = next.asData?.value;
-        if (settings == null) return;
-
+    _ref.listen(appSettingsControllerProvider, (previous, next) {
+      final settings = next.asData?.value;
+      final changed =
+          _settingsReady != (settings != null) ||
+          (settings != null && settings.jiggle != _cfg);
+      _settingsReady = settings != null;
+      if (settings != null) {
         _cfg = settings.jiggle;
+      }
+      if (changed) _reschedule();
+    }, fireImmediately: true);
 
-        if (_cfg.patternId != _patternId) {
-          _patternId = _cfg.patternId;
-          _pattern = MovementPatternFactory.create(_patternId, _rng);
-        }
+    _ref.listen<AsyncValue<GadgetStatus>>(gadgetStatusProvider, (
+      previous,
+      next,
+    ) {
+      final status = next.asData?.value;
+      final wasActive = _status.state == 'ACTIVE';
+      _status = status ?? GadgetStatus.defaults();
+      if (_status.state == 'ACTIVE' && !wasActive) {
+        _failures = 0;
+        _ref.read(jigglerActivatedAtProvider.notifier).set(DateTime.now());
+        _enforcementSub ??= _ref.listen<SchedulerEnforcement>(
+          schedulerEnforcementProvider,
+          (previous, next) {
+            if (previous != null &&
+                (previous.shouldPause != next.shouldPause ||
+                    previous.autoStopTriggered != next.autoStopTriggered)) {
+              _reschedule(delay: 0);
+            }
+          },
+        );
+        _reschedule(delay: 350);
+      } else if (_status.state != 'ACTIVE') {
+        _ref.read(scheduleWindowOverrideProvider.notifier).set(false);
+        _awake = null;
+        _enforcementSub?.close();
+        _enforcementSub = null;
+        _ref.read(jigglerActivatedAtProvider.notifier).clear();
+        _ref.read(jigglerErrorProvider.notifier).set(null);
+        _reschedule();
+      }
+    }, fireImmediately: true);
+  }
 
-        if (_status.state == 'ACTIVE') {
-          _ensureRunning(reschedule: true);
-        }
+  void _reschedule({int? delay}) {
+    _generation++;
+    _pendingDelay = delay;
+    _cancelFrameWait();
+    _pattern = MovementPatternFactory.create(_cfg.patternId, _rng);
+    _timer?.cancel();
+    _timer = null;
+    if (!_inFlight) _schedule(delay);
+  }
+
+  void _cancelFrameWait() {
+    _frameTimer?.cancel();
+    final waiting = _frameWait;
+    if (waiting != null && !waiting.isCompleted) waiting.complete();
+  }
+
+  Future<void> _waitForFrame(int milliseconds) async {
+    final waiting = Completer<void>();
+    _frameWait = waiting;
+    _frameTimer = Timer(Duration(milliseconds: milliseconds), waiting.complete);
+    await waiting.future;
+    if (identical(_frameWait, waiting)) {
+      _frameWait = null;
+      _frameTimer = null;
+    }
+  }
+
+  void _schedule([int? delay]) {
+    if (_disposed || !_settingsReady || _status.state != 'ACTIVE') return;
+    _timer?.cancel();
+    _timer = Timer(
+      Duration(milliseconds: delay ?? movementDelayMs(_cfg, _rng)),
+      () {
+        _timer = null;
+        unawaited(_tick());
       },
-      fireImmediately: true,
     );
   }
 
-  void _ensureRunning({bool reschedule = false, bool warmup = false}) {
-    if (_disposed) return;
-    if (_timer != null && !reschedule) return;
+  bool _current(int generation) =>
+      !_disposed &&
+      _settingsReady &&
+      _status.state == 'ACTIVE' &&
+      generation == _generation;
 
-    _stopTimer();
-
-    if (warmup) {
-      _scheduleNextTick(overrideDelayMs: _warmupDelayMs);
-    } else {
-      _scheduleNextTick();
+  Future<void> _movementAwake(bool active) async {
+    final now = _clock.elapsedMilliseconds;
+    if (_awake == active && (!active || now - _heartbeatAt < 30000)) return;
+    final generation = _generation;
+    await _ref.read(gadgetChannelProvider).setMovementAwake(active);
+    if (generation == _generation) {
+      _awake = active;
+      _heartbeatAt = now;
     }
-  }
-
-  void _scheduleNextTick({int? overrideDelayMs, PatternStep? lastStep}) {
-    if (_disposed) return;
-    if (_status.state != 'ACTIVE') return;
-
-    final int delayMs = overrideDelayMs ?? _computeNextDelayMs(lastStep);
-    _timer = Timer(Duration(milliseconds: delayMs), () {
-      unawaited(_tick());
-    });
-  }
-
-  int _computeNextDelayMs(PatternStep? lastStep) {
-    final baseMs = _cfg.intervalMs.clamp(_minTickMs, 60000);
-    final mult = (lastStep?.intervalMultiplier.isFinite == true && lastStep!.intervalMultiplier > 0)
-        ? lastStep.intervalMultiplier
-        : 1.0;
-
-    final jitter = _cfg.jitter.clamp(0.0, 1.0);
-    final jr = jitter.clamp(0.0, 0.85);
-    final jitterFactor = 1.0 + ((-jr) + _rng.nextDouble() * (2 * jr));
-
-    var nextMs = max(_minTickMs, (baseMs * mult * jitterFactor).round());
-
-    final activatedAt = _lastActivatedAt;
-    if (activatedAt != null) {
-      final since = DateTime.now().difference(activatedAt).inMilliseconds;
-      if (since >= 0 && since < _warmupDelayMs) {
-        nextMs = max(nextMs, 120);
-      }
-    }
-
-    return nextMs;
-  }
-
-  int _backoffDelayMs(int failures) {
-    final base = 250.0 * pow(1.6, max(0, failures - 1));
-    final jitter = 0.85 + _rng.nextDouble() * 0.30;
-    return min(_maxBackoffMs, max(250, (base * jitter).round()));
   }
 
   Future<void> _tick() async {
-    if (_disposed) return;
-
-    if (_status.state != 'ACTIVE') {
-      _stopTimer();
+    if (_disposed || _inFlight || !_settingsReady || _status.state != 'ACTIVE')
       return;
-    }
-
-    final enforcement = _ref.read(schedulerEnforcementProvider);
-    final ch = _ref.read(gadgetChannelProvider);
-
-    if (enforcement.autoStopTriggered) {
-      try {
-        await ch.deactivate();
-      } catch (_) {}
-      _stopTimer();
-      return;
-    }
-
-    if (enforcement.shouldPause) {
-      final d = enforcement.nextWakeDelay ?? const Duration(seconds: 2);
-      final ms = d.inMilliseconds.clamp(_minTickMs, 60000);
-      _scheduleNextTick(overrideDelayMs: ms);
-      return;
-    }
-
-    final step = _pattern.next(_cfg);
-
+    _inFlight = true;
+    final generation = _generation;
+    int? delay;
     try {
-      await _sendMouseMoveChunked(ch, dx: step.dx, dy: step.dy);
-      _consecutiveFailures = 0;
-      _scheduleNextTick(lastStep: step);
-    } catch (_) {
-      _consecutiveFailures++;
-      final delay = _backoffDelayMs(_consecutiveFailures);
-      final effectiveDelay = (_consecutiveFailures >= _maxConsecutiveFailures) ? max(delay, 2500) : delay;
-      _scheduleNextTick(overrideDelayMs: effectiveDelay);
+      final enforcement = _ref.read(schedulerEnforcementProvider);
+      final channel = _ref.read(gadgetChannelProvider);
+      await _movementAwake(
+        !enforcement.shouldPause && !enforcement.autoStopTriggered,
+      );
+      if (!_current(generation)) return;
+      if (enforcement.autoStopTriggered) {
+        await channel.deactivate();
+        // A successful disable must also be reflected in status. Do not emit input
+        // while waiting for that event, or if a retry is needed.
+        delay = 1000;
+      } else if (enforcement.shouldPause) {
+        delay = (enforcement.nextWakeDelay ?? const Duration(seconds: 2))
+            .inMilliseconds
+            .clamp(80, 60000);
+      } else {
+        final step = _pattern.next(_cfg);
+        final frames = movementFrames(step, _cfg, _rng);
+        for (final frame in frames) {
+          if (!_current(generation)) break;
+          await _waitForFrame(frame.delayMs);
+          if (!_current(generation)) break;
+          final latest = _ref.read(schedulerEnforcementProvider);
+          if (latest.shouldPause || latest.autoStopTriggered) break;
+          if (frame.dx == 0 && frame.dy == 0) continue;
+          await _movementAwake(true);
+          if (!_current(generation)) break;
+          await channel.testMouseMove(dx: frame.dx, dy: frame.dy);
+          if (_current(generation) && _failures > 0) {
+            _failures = 0;
+            _ref.read(jigglerErrorProvider.notifier).set(null);
+          }
+        }
+        if (_current(generation)) {
+          delay = 0;
+        }
+      }
+    } catch (error) {
+      if (_current(generation)) {
+        try {
+          await _movementAwake(false);
+        } catch (_) {}
+        if (!_current(generation)) return;
+        _failures++;
+        _pattern = MovementPatternFactory.create(_cfg.patternId, _rng);
+        _ref
+            .read(jigglerErrorProvider.notifier)
+            .set(error is GadgetFailure ? error.message : error.toString());
+        delay = (250 * pow(1.6, min(_failures - 1, 10))).round().clamp(
+          250,
+          5000,
+        );
+      }
+    } finally {
+      _inFlight = false;
+      _schedule(generation == _generation ? delay : _pendingDelay);
     }
-  }
-
-  Future<void> _sendMouseMoveChunked(
-    GadgetChannel ch, {
-    required int dx,
-    required int dy,
-  }) async {
-    var rx = dx;
-    var ry = dy;
-
-    if (rx == 0 && ry == 0) {
-      await ch.testMouseMove(dx: 1, dy: 0, wheel: 0, buttons: 0);
-      return;
-    }
-
-    while (rx != 0 || ry != 0) {
-      final cx = rx.clamp(_hidMin, _hidMax);
-      final cy = ry.clamp(_hidMin, _hidMax);
-
-      await ch.testMouseMove(dx: cx, dy: cy, wheel: 0, buttons: 0);
-
-      rx -= cx;
-      ry -= cy;
-
-      if (rx.abs() > 100000 || ry.abs() > 100000) break;
-    }
-  }
-
-  void _stopTimer() {
-    _timer?.cancel();
-    _timer = null;
   }
 
   void dispose() {
     _disposed = true;
+    _cancelFrameWait();
     _enforcementSub?.close();
-    _enforcementSub = null;
-    _stopTimer();
+    _generation++;
+    _timer?.cancel();
+    _timer = null;
   }
 }

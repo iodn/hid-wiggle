@@ -26,35 +26,28 @@ class _ModesListPageState extends ConsumerState<ModesListPage> {
     final cfg = settings?.jiggle ?? PatternCatalog.defaultsFor('micro');
     final activeId = cfg.patternId;
 
-    final filtered = PatternCatalog.patterns.where((p) {
-      if (_query.trim().isEmpty) return true;
-      final q = _query.toLowerCase();
-      return p.name.toLowerCase().contains(q) ||
-          p.description.toLowerCase().contains(q) ||
-          p.preview.toLowerCase().contains(q);
-    }).toList(growable: false);
+    final filtered = PatternCatalog.patterns
+        .where((p) {
+          if (_query.trim().isEmpty) return true;
+          final q = _query.toLowerCase();
+          return p.name.toLowerCase().contains(q) ||
+              p.description.toLowerCase().contains(q) ||
+              p.preview.toLowerCase().contains(q);
+        })
+        .toList(growable: false);
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Modes'),
-      ),
+      appBar: AppBar(title: const Text('Modes')),
       body: ListView(
         padding: const EdgeInsets.all(AppTokens.spaceMd),
         children: [
-          const SectionHeader(
-            title: 'Patterns',
-            subtitle:
-                'Tap a mode to apply a pre-tuned default immediately. Preview and real behavior stay in sync.',
-          ),
+          const SectionHeader(title: 'Patterns'),
           const SizedBox(height: AppTokens.spaceSm),
           AppCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  'Live preview',
-                  style: theme.textTheme.titleMedium,
-                ),
+                Text('Live preview', style: theme.textTheme.titleMedium),
                 const SizedBox(height: 6),
                 Text(
                   PatternCatalog.byId(activeId).preview,
@@ -66,7 +59,8 @@ class _ModesListPageState extends ConsumerState<ModesListPage> {
                 ClipRRect(
                   borderRadius: BorderRadius.circular(AppTokens.radiusLg),
                   child: ColoredBox(
-                    color: theme.colorScheme.surfaceContainerHighest.withOpacity(0.35),
+                    color: theme.colorScheme.surfaceContainerHighest
+                        .withOpacity(0.35),
                     child: MovementPreview(config: cfg, height: 170),
                   ),
                 ),
@@ -83,14 +77,28 @@ class _ModesListPageState extends ConsumerState<ModesListPage> {
           for (final p in filtered) ...[
             AppCard(
               onTap: () async {
-                final next = PatternCatalog.defaultsFor(p.id);
-                await ref.read(appSettingsControllerProvider.notifier).updateJiggle(next);
+                if (settings == null || p.id == activeId) return;
+                final next = PatternCatalog.defaultsFor(
+                  p.id,
+                ).copyWith(direction: cfg.direction);
+                try {
+                  await ref
+                      .read(appSettingsControllerProvider.notifier)
+                      .updateJiggle(next);
+                } catch (error) {
+                  if (context.mounted)
+                    ScaffoldMessenger.of(
+                      context,
+                    ).showSnackBar(SnackBar(content: Text('$error')));
+                }
               },
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Icon(
-                    p.id == activeId ? Icons.check_circle : Icons.radio_button_unchecked,
+                    p.id == activeId
+                        ? Icons.check_circle
+                        : Icons.radio_button_unchecked,
                     color: p.id == activeId ? theme.colorScheme.primary : null,
                   ),
                   const SizedBox(width: AppTokens.spaceMd),

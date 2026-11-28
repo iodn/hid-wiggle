@@ -10,27 +10,35 @@ import '../../features/scheduler/schedule_window_editor_page.dart';
 import '../../features/scheduler/scheduler_page.dart';
 import '../../features/settings/about_page.dart';
 import '../../features/settings/settings_page.dart';
+import '../../features/settings/app_updates_screen.dart';
 import '../../features/settings/usb_identity_page.dart';
 import '../../features/test_mode/test_mode_page.dart';
 import '../widgets/app_shell.dart';
 import 'app_routes.dart';
 
 final appRouterProvider = Provider<GoRouter>((ref) {
+  final shellNavigator = GlobalKey<NavigatorState>();
   return GoRouter(
     initialLocation: AppRoutes.dashboard,
     routes: [
       ShellRoute(
-        builder: (context, state, child) => AppShell(child: child),
+        navigatorKey: shellNavigator,
+        builder: (context, state, child) =>
+            AppShell(navigatorKey: shellNavigator, child: child),
         routes: [
           GoRoute(
             path: AppRoutes.dashboard,
-            pageBuilder: (context, state) =>
-                const NoTransitionPage(child: DashboardPage()),
+            pageBuilder: (context, state) => NoTransitionPage(
+              key: state.pageKey,
+              child: const DashboardPage(),
+            ),
           ),
           GoRoute(
             path: AppRoutes.modes,
-            pageBuilder: (context, state) =>
-                const NoTransitionPage(child: ModesListPage()),
+            pageBuilder: (context, state) => NoTransitionPage(
+              key: state.pageKey,
+              child: const ModesListPage(),
+            ),
             routes: [
               GoRoute(
                 path: ':id',
@@ -43,8 +51,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           ),
           GoRoute(
             path: AppRoutes.scheduler,
-            pageBuilder: (context, state) =>
-                const NoTransitionPage(child: SchedulerPage()),
+            pageBuilder: (context, state) => NoTransitionPage(
+              key: state.pageKey,
+              child: const SchedulerPage(),
+            ),
             routes: [
               GoRoute(
                 path: 'window/new',
@@ -61,9 +71,15 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           ),
           GoRoute(
             path: AppRoutes.settings,
-            pageBuilder: (context, state) =>
-                const NoTransitionPage(child: SettingsPage()),
+            pageBuilder: (context, state) => NoTransitionPage(
+              key: state.pageKey,
+              child: const SettingsPage(),
+            ),
             routes: [
+              GoRoute(
+                path: 'updates',
+                builder: (context, state) => const AppUpdatesScreen(),
+              ),
               GoRoute(
                 path: 'usb-identity',
                 builder: (context, state) => const UsbIdentityPage(),
@@ -82,9 +98,8 @@ final appRouterProvider = Provider<GoRouter>((ref) {
               ),
               GoRoute(
                 path: 'licenses',
-                builder: (context, state) => const LicensePage(
-                  applicationName: 'HIDWiggle',
-                ),
+                builder: (context, state) =>
+                    const LicensePage(applicationName: 'HIDWiggle'),
               ),
             ],
           ),

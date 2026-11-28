@@ -3,6 +3,7 @@ class AppRoutes {
   static const modes = '/modes';
   static const scheduler = '/scheduler';
   static const settings = '/settings';
+  static const updates = '/settings/updates';
   static const testMode = '/test-mode';
   static const about = '/settings/about';
   static const licenses = '/settings/licenses';

@@ -2,8 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/constants/app_tokens.dart';
 import '../../core/models/hid_gadget_profile.dart';
-import '../../core/models/usb_identity_settings.dart';
-import '../../core/platform/gadget_channel.dart';
 import '../../core/platform/gadget_providers.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/widgets/app_card.dart';
@@ -12,20 +10,55 @@ import '../../core/widgets/status_chip.dart';
 import '../../state/app_settings_controller.dart';
 import '../../state/test_mode_controller.dart';
 
-class TestModePage extends ConsumerWidget {
+class TestModePage extends ConsumerStatefulWidget {
   const TestModePage({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<TestModePage> createState() => _TestModePageState();
+}
+
+class _TestModePageState extends ConsumerState<TestModePage> {
+  bool _busy = false;
+  late ManualMouseControl _manual;
+
+  @override
+  void initState() {
+    super.initState();
+    _manual = ref.read(manualMouseControlProvider.notifier);
+    Future.microtask(() {
+      if (mounted) _manual.set(true);
+    });
+  }
+
+  @override
+  void dispose() {
+    final manual = _manual;
+    Future.microtask(() => manual.set(false));
+    super.dispose();
+  }
+
+  Future<void> _perform(Future<void> Function() action) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await action();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final statusAsync = ref.watch(gadgetStatusProvider);
     final status = statusAsync.asData?.value;
     final logs = ref.watch(testModeControllerProvider);
-    
+
     final rootAvailable = status?.rootAvailable ?? false;
     final hidSupported = status?.supportAvailable ?? false;
     final stateStr = status?.state ?? 'IDLE';
     final isActive = stateStr == 'ACTIVE';
+    final external = stateStr == 'EXTERNAL';
     final isActivating = stateStr == 'ACTIVATING';
 
     return Scaffold(
@@ -34,7 +67,8 @@ class TestModePage extends ConsumerWidget {
         actions: [
           IconButton(
             tooltip: 'Clear log',
-            onPressed: () => ref.read(testModeControllerProvider.notifier).clear(),
+            onPressed: () =>
+                ref.read(testModeControllerProvider.notifier).clear(),
             icon: const Icon(Icons.delete_sweep_outlined),
           ),
         ],
@@ -54,7 +88,9 @@ class TestModePage extends ConsumerWidget {
               children: [
                 StatusChip(
                   icon: rootAvailable ? Icons.check_circle : Icons.cancel,
-                  label: rootAvailable ? 'Root: Available' : 'Root: Unavailable',
+                  label: rootAvailable
+                      ? 'Root: Available'
+                      : 'Root: Unavailable',
                   emphasized: true,
                   color: rootAvailable
                       ? Colors.green.shade600
@@ -80,7 +116,7 @@ class TestModePage extends ConsumerWidget {
             ),
           ),
           const SizedBox(height: AppTokens.spaceLg),
-          
+
           // Mouse control section
           const SectionHeader(
             title: 'Mouse Control',
@@ -111,16 +147,37 @@ class TestModePage extends ConsumerWidget {
                   const SizedBox(height: AppTokens.spaceMd),
                 ],
                 FilledButton.icon(
-                  onPressed: (isActivating || !rootAvailable || !hidSupported)
+                  onPressed:
+                      (_busy ||
+                          external ||
+                          isActivating ||
+                          (!isActive &&
+                              stateStr != 'ERROR' &&
+                              (!rootAvailable || !hidSupported)))
                       ? null
-                      : () => _toggleMouse(context, ref, isActive),
+                      : () => _perform(
+                          () => _toggleMouse(
+                            context,
+                            ref,
+                            isActive || stateStr == 'ERROR',
+                          ),
+                        ),
                   icon: Icon(isActive ? Icons.stop_circle : Icons.play_circle),
-                  label: Text(isActive ? 'Stop Mouse' : 'Enable Mouse'),
+                  label: Text(
+                    external
+                        ? 'USB in use'
+                        : stateStr == 'ERROR'
+                        ? 'Retry stop'
+                        : isActive
+                        ? 'Stop Mouse'
+                        : 'Enable Mouse',
+                  ),
                   style: FilledButton.styleFrom(
                     backgroundColor: isActive ? theme.colorScheme.error : null,
                     padding: const EdgeInsets.symmetric(vertical: 16),
                   ),
                 ),
+                if (external && status?.message != null) Text(status!.message!),
                 if (isActive) ...[
                   const SizedBox(height: AppTokens.spaceSm),
                   Text(
@@ -135,7 +192,7 @@ class TestModePage extends ConsumerWidget {
             ),
           ),
           const SizedBox(height: AppTokens.spaceLg),
-          
+
           const SectionHeader(
             title: 'HID Test Buttons',
             subtitle: 'Send real HID events when mouse is enabled.',
@@ -143,7 +200,7 @@ class TestModePage extends ConsumerWidget {
           const SizedBox(height: AppTokens.spaceSm),
           _buildTestGrid(context, ref, isActive),
           const SizedBox(height: AppTokens.spaceLg),
-          
+
           SectionHeader(
             title: 'Event Log',
             subtitle: logs.isEmpty ? 'No events yet.' : 'Most recent first.',
@@ -191,7 +248,11 @@ class TestModePage extends ConsumerWidget {
     );
   }
 
-  Future<void> _toggleMouse(BuildContext context, WidgetRef ref, bool isActive) async {
+  Future<void> _toggleMouse(
+    BuildContext context,
+    WidgetRef ref,
+    bool isActive,
+  ) async {
     final channel = ref.read(gadgetChannelProvider);
     final logger = ref.read(testModeControllerProvider.notifier);
 
@@ -202,16 +263,16 @@ class TestModePage extends ConsumerWidget {
       } catch (e) {
         logger.log('✗ Failed to stop: $e');
         if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Failed to stop: $e')),
-          );
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text('Failed to stop: $e')));
         }
       }
     } else {
       try {
-        final settings = ref.read(appSettingsControllerProvider).asData?.value;
-        final usb = settings?.usbIdentity ?? UsbIdentitySettings.defaults();
-        
+        final settings = await ref.read(appSettingsControllerProvider.future);
+        final usb = settings.usbIdentity;
+
         final profile = HidGadgetProfile.mouseBaseline(
           id: 'test_mouse',
           name: 'Test Mouse',
@@ -228,9 +289,9 @@ class TestModePage extends ConsumerWidget {
       } catch (e) {
         logger.log('✗ Failed to enable: $e');
         if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Failed to enable: $e')),
-          );
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text('Failed to enable: $e')));
         }
       }
     }
@@ -241,156 +302,146 @@ class TestModePage extends ConsumerWidget {
     final logger = ref.read(testModeControllerProvider.notifier);
 
     final actions = <_TestAction>[
-      _TestAction(
-        'Move Right',
-        Icons.arrow_forward,
-        () async {
-          if (!isActive) {
-            logger.log('✗ Mouse not enabled');
-            return;
-          }
-          try {
-            await channel.testMouseMove(dx: 10, dy: 0);
-            logger.log('→ Move right (+10, 0)');
-          } catch (e) {
-            logger.log('✗ Move failed: $e');
-          }
-        },
-      ),
-      _TestAction(
-        'Move Left',
-        Icons.arrow_back,
-        () async {
-          if (!isActive) {
-            logger.log('✗ Mouse not enabled');
-            return;
-          }
-          try {
-            await channel.testMouseMove(dx: -10, dy: 0);
-            logger.log('← Move left (-10, 0)');
-          } catch (e) {
-            logger.log('✗ Move failed: $e');
-          }
-        },
-      ),
-      _TestAction(
-        'Move Up',
-        Icons.arrow_upward,
-        () async {
-          if (!isActive) {
-            logger.log('✗ Mouse not enabled');
-            return;
-          }
-          try {
-            await channel.testMouseMove(dx: 0, dy: -10);
-            logger.log('↑ Move up (0, -10)');
-          } catch (e) {
-            logger.log('✗ Move failed: $e');
-          }
-        },
-      ),
-      _TestAction(
-        'Move Down',
-        Icons.arrow_downward,
-        () async {
-          if (!isActive) {
-            logger.log('✗ Mouse not enabled');
-            return;
-          }
-          try {
-            await channel.testMouseMove(dx: 0, dy: 10);
-            logger.log('↓ Move down (0, +10)');
-          } catch (e) {
-            logger.log('✗ Move failed: $e');
-          }
-        },
-      ),
-      _TestAction(
-        'Left Click',
-        Icons.mouse,
-        () async {
-          if (!isActive) {
-            logger.log('✗ Mouse not enabled');
-            return;
-          }
+      _TestAction('Move Right', Icons.arrow_forward, () async {
+        if (!isActive) {
+          logger.log('✗ Mouse not enabled');
+          return;
+        }
+        try {
+          await channel.testMouseMove(dx: 10, dy: 0);
+          logger.log('→ Move right (+10, 0)');
+        } catch (e) {
+          logger.log('✗ Move failed: $e');
+        }
+      }),
+      _TestAction('Move Left', Icons.arrow_back, () async {
+        if (!isActive) {
+          logger.log('✗ Mouse not enabled');
+          return;
+        }
+        try {
+          await channel.testMouseMove(dx: -10, dy: 0);
+          logger.log('← Move left (-10, 0)');
+        } catch (e) {
+          logger.log('✗ Move failed: $e');
+        }
+      }),
+      _TestAction('Move Up', Icons.arrow_upward, () async {
+        if (!isActive) {
+          logger.log('✗ Mouse not enabled');
+          return;
+        }
+        try {
+          await channel.testMouseMove(dx: 0, dy: -10);
+          logger.log('↑ Move up (0, -10)');
+        } catch (e) {
+          logger.log('✗ Move failed: $e');
+        }
+      }),
+      _TestAction('Move Down', Icons.arrow_downward, () async {
+        if (!isActive) {
+          logger.log('✗ Mouse not enabled');
+          return;
+        }
+        try {
+          await channel.testMouseMove(dx: 0, dy: 10);
+          logger.log('↓ Move down (0, +10)');
+        } catch (e) {
+          logger.log('✗ Move failed: $e');
+        }
+      }),
+      _TestAction('Left Click', Icons.mouse, () async {
+        if (!isActive) {
+          logger.log('✗ Mouse not enabled');
+          return;
+        }
+        try {
           try {
             await channel.testMouseMove(dx: 0, dy: 0, buttons: 1);
             await Future.delayed(const Duration(milliseconds: 50));
+          } finally {
             await channel.testMouseMove(dx: 0, dy: 0, buttons: 0);
-            logger.log('🖱 Left click');
-          } catch (e) {
-            logger.log('✗ Click failed: $e');
           }
-        },
-      ),
-      _TestAction(
-        'Right Click',
-        Icons.mouse_outlined,
-        () async {
-          if (!isActive) {
-            logger.log('✗ Mouse not enabled');
-            return;
-          }
+          logger.log('🖱 Left click');
+        } catch (e) {
+          logger.log('✗ Click failed: $e');
+        }
+      }),
+      _TestAction('Right Click', Icons.mouse_outlined, () async {
+        if (!isActive) {
+          logger.log('✗ Mouse not enabled');
+          return;
+        }
+        try {
           try {
             await channel.testMouseMove(dx: 0, dy: 0, buttons: 2);
             await Future.delayed(const Duration(milliseconds: 50));
+          } finally {
             await channel.testMouseMove(dx: 0, dy: 0, buttons: 0);
-            logger.log('🖱 Right click');
-          } catch (e) {
-            logger.log('✗ Click failed: $e');
           }
-        },
-      ),
-      _TestAction(
-        'Scroll Up',
-        Icons.arrow_circle_up,
-        () async {
-          if (!isActive) {
-            logger.log('✗ Mouse not enabled');
-            return;
-          }
-          try {
-            await channel.testMouseMove(dx: 0, dy: 0, wheel: 1);
-            logger.log('⤴ Scroll up');
-          } catch (e) {
-            logger.log('✗ Scroll failed: $e');
-          }
-        },
-      ),
-      _TestAction(
-        'Scroll Down',
-        Icons.arrow_circle_down,
-        () async {
-          if (!isActive) {
-            logger.log('✗ Mouse not enabled');
-            return;
-          }
-          try {
-            await channel.testMouseMove(dx: 0, dy: 0, wheel: -1);
-            logger.log('⤵ Scroll down');
-          } catch (e) {
-            logger.log('✗ Scroll failed: $e');
-          }
-        },
-      ),
+          logger.log('🖱 Right click');
+        } catch (e) {
+          logger.log('✗ Click failed: $e');
+        }
+      }),
+      _TestAction('Scroll Up', Icons.arrow_circle_up, () async {
+        if (!isActive) {
+          logger.log('✗ Mouse not enabled');
+          return;
+        }
+        try {
+          await channel.testMouseMove(dx: 0, dy: 0, wheel: 1);
+          logger.log('⤴ Scroll up');
+        } catch (e) {
+          logger.log('✗ Scroll failed: $e');
+        }
+      }),
+      _TestAction('Scroll Down', Icons.arrow_circle_down, () async {
+        if (!isActive) {
+          logger.log('✗ Mouse not enabled');
+          return;
+        }
+        try {
+          await channel.testMouseMove(dx: 0, dy: 0, wheel: -1);
+          logger.log('⤵ Scroll down');
+        } catch (e) {
+          logger.log('✗ Scroll failed: $e');
+        }
+      }),
     ];
 
-    return GridView.builder(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 2,
-        mainAxisSpacing: AppTokens.spaceMd,
-        crossAxisSpacing: AppTokens.spaceMd,
-        childAspectRatio: 2.4,
-      ),
-      itemCount: actions.length,
-      itemBuilder: (context, i) {
-        final action = actions[i];
-        return FilledButton.tonalIcon(
-          onPressed: isActive ? action.onTap : null,
-          icon: Icon(action.icon),
-          label: Text(action.label),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final columns =
+            MediaQuery.textScalerOf(context).scale(14) > 20 ||
+                constraints.maxWidth < 300
+            ? 1
+            : 2;
+        final width =
+            (constraints.maxWidth - (columns - 1) * AppTokens.spaceMd) /
+            columns;
+        return Wrap(
+          spacing: AppTokens.spaceMd,
+          runSpacing: AppTokens.spaceMd,
+          children: [
+            for (final action in actions)
+              SizedBox(
+                width: width,
+                child: FilledButton.tonalIcon(
+                  onPressed: isActive && !_busy
+                      ? () => _perform(action.onTap)
+                      : null,
+                  icon: Icon(action.icon),
+                  label: Text(action.label),
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 14,
+                    ),
+                  ),
+                ),
+              ),
+          ],
         );
       },
     );
@@ -399,10 +450,17 @@ class TestModePage extends ConsumerWidget {
   IconData _getLogIcon(String message) {
     if (message.startsWith('✓')) return Icons.check_circle;
     if (message.startsWith('✗')) return Icons.error;
-    if (message.contains('Move') || message.contains('→') || message.contains('←') || 
-        message.contains('↑') || message.contains('↓')) return Icons.open_with;
+    if (message.contains('Move') ||
+        message.contains('→') ||
+        message.contains('←') ||
+        message.contains('↑') ||
+        message.contains('↓'))
+      return Icons.open_with;
     if (message.contains('click') || message.contains('🖱')) return Icons.mouse;
-    if (message.contains('Scroll') || message.contains('⤴') || message.contains('⤵')) return Icons.swap_vert;
+    if (message.contains('Scroll') ||
+        message.contains('⤴') ||
+        message.contains('⤵'))
+      return Icons.swap_vert;
     return Icons.info;
   }
 
@@ -416,7 +474,7 @@ class TestModePage extends ConsumerWidget {
 class _TestAction {
   final String label;
   final IconData icon;
-  final VoidCallback onTap;
+  final Future<void> Function() onTap;
 
   _TestAction(this.label, this.icon, this.onTap);
 }

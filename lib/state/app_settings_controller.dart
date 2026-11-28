@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/models/app_settings.dart';
 import '../core/models/jiggle_config.dart';
@@ -10,18 +9,19 @@ import '../core/services/preferences_repository.dart';
 
 final appSettingsControllerProvider =
     AsyncNotifierProvider<AppSettingsController, AppSettings>(
-        AppSettingsController.new);
+      AppSettingsController.new,
+    );
 
 class AppSettingsController extends AsyncNotifier<AppSettings> {
   late PreferencesRepository _repo;
+  Future<void> _pending = Future<void>.value();
 
   static const int _minStableIntervalMs = 80;
   static const int _maxAmplitudePx = 1920;
 
   @override
   Future<AppSettings> build() async {
-    final prefs = await SharedPreferences.getInstance();
-    _repo = PreferencesRepository(prefs);
+    _repo = await ref.read(preferencesRepositoryProvider.future);
 
     final loaded = await _repo.loadSettings();
     final initial = loaded ?? AppSettings.defaults();
@@ -38,14 +38,16 @@ class AppSettingsController extends AsyncNotifier<AppSettings> {
     return normalized;
   }
 
-  static double _clamp01(double v) => v.clamp(0.0, 1.0).toDouble();
+  static double _clamp01(double v) =>
+      v.isFinite ? v.clamp(0.0, 1.0).toDouble() : 0;
 
   AppSettings _normalize(AppSettings s) {
     final j = s.jiggle;
     final nextJ = JiggleConfig(
-      patternId: j.patternId.trim().isEmpty
-          ? JiggleConfig.defaults().patternId
-          : j.patternId,
+      direction: j.direction,
+      patternId: JiggleConfig.patternIds.contains(j.patternId)
+          ? j.patternId
+          : 'micro',
       intervalMs: j.intervalMs.clamp(_minStableIntervalMs, 60000),
       amplitudePx: j.amplitudePx.clamp(1, _maxAmplitudePx),
       jitter: _clamp01(j.jitter),
@@ -74,33 +76,34 @@ class AppSettingsController extends AsyncNotifier<AppSettings> {
         a.usbIdentity.vidPidLabel != b.usbIdentity.vidPidLabel;
   }
 
-  Future<void> _set(AppSettings next) async {
-    state = AsyncData(next);
-    await _repo.saveSettings(next);
+  Future<void> _update(AppSettings Function(AppSettings) transform) {
+    final operation = _pending.then((_) async {
+      final current = state.value ?? await future;
+      final next = _normalize(transform(current));
+      await _repo.saveSettings(next);
+      if (ref.mounted) state = AsyncData(next);
+    });
+    _pending = operation.catchError((Object _) {});
+    return operation;
   }
 
   Future<void> updateThemeMode(ThemeMode mode) async {
-    final cur = state.value ?? AppSettings.defaults();
-    await _set(cur.copyWith(themeMode: mode));
+    await _update((cur) => cur.copyWith(themeMode: mode));
   }
 
   Future<void> updateJiggle(JiggleConfig next) async {
-    final cur = state.value ?? AppSettings.defaults();
-    // Normalize ensures amplitude and interval bounds are enforced.
-    await _set(cur.copyWith(jiggle: _normalize(cur.copyWith(jiggle: next)).jiggle));
+    await _update((cur) => cur.copyWith(jiggle: next));
   }
 
   Future<void> updateScheduler(ScheduleSettings next) async {
-    final cur = state.value ?? AppSettings.defaults();
-    await _set(cur.copyWith(scheduler: next));
+    await _update((cur) => cur.copyWith(scheduler: next));
   }
 
   Future<void> updateUsbIdentity(UsbIdentitySettings next) async {
-    final cur = state.value ?? AppSettings.defaults();
-    await _set(cur.copyWith(usbIdentity: next));
+    await _update((cur) => cur.copyWith(usbIdentity: next));
   }
 
   Future<void> resetToDefaults() async {
-    await _set(_normalize(AppSettings.defaults()));
+    await _update((_) => AppSettings.defaults());
   }
 }

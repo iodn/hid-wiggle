@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 
 /**
  * Foreground service to keep the USB gadget active while the app is backgrounded.
@@ -17,19 +18,41 @@ import android.os.IBinder
  * to prevent build breaks when resource merging changes. UI strings remain in Flutter.
  */
 class GadgetForegroundService : Service() {
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var title = DEFAULT_TITLE
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         startForeground(NOTIF_ID, buildNotification(DEFAULT_TITLE))
+        wakeLock = (getSystemService(Context.POWER_SERVICE) as PowerManager)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HIDWiggle:mouse-output").apply {
+                setReferenceCounted(false)
+            }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val title = intent?.getStringExtra(EXTRA_TITLE) ?: DEFAULT_TITLE
+        title = intent?.getStringExtra(EXTRA_TITLE) ?: title
+        if (intent?.hasExtra(EXTRA_AWAKE) == true) {
+            if (intent.getBooleanExtra(EXTRA_AWAKE, false)) {
+                // Renewed by the live loop; expires if Dart or its channel stops.
+                wakeLock?.acquire(90_000L)
+            } else if (wakeLock?.isHeld == true) {
+                wakeLock?.release()
+            }
+        }
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(NOTIF_ID, buildNotification(title))
+        if (intent?.hasExtra(EXTRA_AWAKE) != true) {
+            manager.notify(NOTIF_ID, buildNotification(title))
+        }
         return START_STICKY
+    }
+
+    override fun onDestroy() {
+        if (wakeLock?.isHeld == true) wakeLock?.release()
+        wakeLock = null
+        super.onDestroy()
     }
 
     private fun buildNotification(title: String): Notification {
@@ -95,6 +118,7 @@ class GadgetForegroundService : Service() {
     companion object {
         const val NOTIF_ID = 1001
         const val EXTRA_TITLE = "title"
+        const val EXTRA_AWAKE = "awake"
 
         private const val CHANNEL_ID = "gadgetfs_active"
         private const val DEFAULT_TITLE = "USB gadget active"

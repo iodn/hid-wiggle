@@ -3,6 +3,10 @@ package org.kaijinlab.hid_wiggle
 import java.util.Locale
 
 object HidSpec {
+    fun mouseReport(dx: Int, dy: Int, wheel: Int, buttons: Int): ByteArray = byteArrayOf(
+        (buttons and 7).toByte(), dx.coerceIn(-127, 127).toByte(),
+        dy.coerceIn(-127, 127).toByte(), wheel.coerceIn(-127, 127).toByte(),
+    )
     /* Standard boot mouse with wheel: buttons + X + Y + Wheel */
     val MOUSE_REPORT_DESC: ByteArray = byteArrayOf(
         0x05, 0x01, /* Usage Page (Generic Desktop) */

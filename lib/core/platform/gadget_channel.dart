@@ -10,7 +10,8 @@ class GadgetStatus {
   final bool rootAvailable;
   final bool supportAvailable;
   final List<String> udcList;
-  final String state; // "IDLE" | "ACTIVATING" | "ACTIVE" | "ERROR" (Kotlin string)
+  final String
+  state; // "IDLE" | "ACTIVATING" | "ACTIVE" | "ERROR" (Kotlin string)
   final String? activeProfileId;
   final String? message;
 
@@ -24,13 +25,13 @@ class GadgetStatus {
   });
 
   factory GadgetStatus.defaults() => const GadgetStatus(
-        rootAvailable: false,
-        supportAvailable: false,
-        udcList: <String>[],
-        state: 'IDLE',
-        activeProfileId: null,
-        message: null,
-      );
+    rootAvailable: false,
+    supportAvailable: false,
+    udcList: <String>[],
+    state: 'IDLE',
+    activeProfileId: null,
+    message: null,
+  );
 
   factory GadgetStatus.fromMap(Map<String, dynamic> map) {
     bool asBool(dynamic v, {required bool fallback}) {
@@ -61,7 +62,10 @@ class GadgetStatus {
     List<String> asStringList(dynamic v) {
       if (v is List) {
         return List<String>.unmodifiable(
-          v.map((e) => e?.toString() ?? '').map((e) => e.trim()).where((e) => e.isNotEmpty),
+          v
+              .map((e) => e?.toString() ?? '')
+              .map((e) => e.trim())
+              .where((e) => e.isNotEmpty),
         );
       }
       return const <String>[];
@@ -78,13 +82,13 @@ class GadgetStatus {
   }
 
   Map<String, dynamic> toMap() => <String, dynamic>{
-        'rootAvailable': rootAvailable,
-        'supportAvailable': supportAvailable,
-        'udcList': udcList,
-        'state': state,
-        'activeProfileId': activeProfileId,
-        'message': message,
-      };
+    'rootAvailable': rootAvailable,
+    'supportAvailable': supportAvailable,
+    'udcList': udcList,
+    'state': state,
+    'activeProfileId': activeProfileId,
+    'message': message,
+  };
 
   @override
   String toString() => 'GadgetStatus(${toMap()})';
@@ -104,19 +108,29 @@ class GadgetFailure implements Exception {
     this.stackTrace,
   });
 
-  factory GadgetFailure.fromPlatformException(PlatformException e, StackTrace st) {
+  factory GadgetFailure.fromPlatformException(
+    PlatformException e,
+    StackTrace st,
+  ) {
     return GadgetFailure(
       code: e.code,
-      message: e.message?.trim().isNotEmpty == true ? e.message!.trim() : 'Platform error',
+      message: e.message?.trim().isNotEmpty == true
+          ? e.message!.trim()
+          : 'Platform error',
       details: e.details,
       stackTrace: st,
     );
   }
 
-  factory GadgetFailure.fromMissingPlugin(MissingPluginException e, StackTrace st) {
+  factory GadgetFailure.fromMissingPlugin(
+    MissingPluginException e,
+    StackTrace st,
+  ) {
     return GadgetFailure(
       code: 'MISSING_PLUGIN',
-      message: e.message?.trim().isNotEmpty == true ? e.message!.trim() : 'Missing platform plugin',
+      message: e.message?.trim().isNotEmpty == true
+          ? e.message!.trim()
+          : 'Missing platform plugin',
       details: null,
       stackTrace: st,
     );
@@ -132,13 +146,20 @@ class GadgetFailure implements Exception {
   }
 
   @override
-  String toString() => 'GadgetFailure(code=$code, message=$message, details=$details)';
+  String toString() =>
+      'GadgetFailure(code=$code, message=$message, details=$details)';
 }
 
 class GadgetChannel {
-  static const MethodChannel _methods = MethodChannel('org.kaijinlab.hid_wiggle/gadget');
-  static const EventChannel _status = EventChannel('org.kaijinlab.hid_wiggle/gadget_status');
-  static const EventChannel _logs = EventChannel('org.kaijinlab.hid_wiggle/gadget_logs');
+  static const MethodChannel _methods = MethodChannel(
+    'org.kaijinlab.hid_wiggle/gadget',
+  );
+  static const EventChannel _status = EventChannel(
+    'org.kaijinlab.hid_wiggle/gadget_status',
+  );
+  static const EventChannel _logs = EventChannel(
+    'org.kaijinlab.hid_wiggle/gadget_logs',
+  );
 
   const GadgetChannel();
 
@@ -156,7 +177,10 @@ class GadgetChannel {
     final v = await _invoke<dynamic>('listUdcs');
     if (v is List) {
       return List<String>.unmodifiable(
-        v.map((e) => e?.toString() ?? '').map((e) => e.trim()).where((e) => e.isNotEmpty),
+        v
+            .map((e) => e?.toString() ?? '')
+            .map((e) => e.trim())
+            .where((e) => e.isNotEmpty),
       );
     }
     return const <String>[];
@@ -181,6 +205,9 @@ class GadgetChannel {
     await _invoke<void>('deactivate');
   }
 
+  Future<void> setMovementAwake(bool active) =>
+      _invoke<void>('setMovementAwake', <String, dynamic>{'active': active});
+
   Future<void> panicStop() async {
     await _invoke<void>('panicStop');
   }
@@ -200,9 +227,7 @@ class GadgetChannel {
   }
 
   Future<void> testKeyboardKey(String label) async {
-    await _invoke<void>('testKeyboardKey', <String, dynamic>{
-      'label': label,
-    });
+    await _invoke<void>('testKeyboardKey', <String, dynamic>{'label': label});
   }
 
   Future<void> testCtrlAltDel() async {

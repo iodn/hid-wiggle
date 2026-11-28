@@ -23,8 +23,8 @@ class PatternCatalog {
     PatternDefinition(
       id: 'micro',
       name: 'Micro-wiggle',
-      description: 'Tiny, rapid nudges that keep your session active with minimal drift.',
-      preview: 'Subtle ±5–10px at ~50–60Hz (low drift)',
+      description: 'Small out-and-back strokes with gentle starts and stops.',
+      preview: 'Paired strokes with minimal drift',
       defaults: JiggleConfig(
         patternId: 'micro',
         intervalMs: 80,
@@ -37,8 +37,9 @@ class PatternCatalog {
     PatternDefinition(
       id: 'random_drift',
       name: 'Random drift',
-      description: 'Fast, natural-looking motion with inertia and occasional direction changes.',
-      preview: 'Fast random walk with inertia (~55Hz)',
+      description:
+          'Fast, natural-looking motion with inertia and occasional direction changes.',
+      preview: 'Random walk with inertia',
       defaults: JiggleConfig(
         patternId: 'random_drift',
         intervalMs: 80,
@@ -51,8 +52,8 @@ class PatternCatalog {
     PatternDefinition(
       id: 'square',
       name: 'Square',
-      description: 'Quick box path with softened corners so it looks less mechanical.',
-      preview: 'Fast square loop (~55Hz)',
+      description: 'A rounded box path with gradual corner turns.',
+      preview: 'Rounded square loop',
       defaults: JiggleConfig(
         patternId: 'square',
         intervalMs: 80,
@@ -65,8 +66,8 @@ class PatternCatalog {
     PatternDefinition(
       id: 'figure8',
       name: 'Figure-8',
-      description: 'Smooth loop pattern that stays obviously “in motion”.',
-      preview: 'Continuous ∞ loop (~60Hz)',
+      description: 'A finely sampled, continuous figure-eight path.',
+      preview: 'Figure-8 loop',
       defaults: JiggleConfig(
         patternId: 'figure8',
         intervalMs: 80,
@@ -79,8 +80,8 @@ class PatternCatalog {
     PatternDefinition(
       id: 'pulse',
       name: 'Pulse',
-      description: 'Short bursts of movement followed by micro-pauses (human-ish cadence).',
-      preview: 'Burst + micro-pause cadence (~50–55Hz base)',
+      description: 'Smooth strokes separated by stationary pauses.',
+      preview: 'Stroke, pause, repeat',
       defaults: JiggleConfig(
         patternId: 'pulse',
         intervalMs: 80,
@@ -93,10 +94,7 @@ class PatternCatalog {
   ];
 
   static PatternDefinition byId(String id) {
-    return patterns.firstWhere(
-      (p) => p.id == id,
-      orElse: () => patterns.first,
-    );
+    return patterns.firstWhere((p) => p.id == id, orElse: () => patterns.first);
   }
 
   static JiggleConfig defaultsFor(String id) => byId(id).defaults;

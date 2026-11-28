@@ -48,6 +48,11 @@ Note: HIDWiggle requires root and a physical Android device whose kernel support
   - Built-in patterns: micro, random drift, square, figure-eight, and pulse.
   - Tune interval, amplitude, randomness, jitter, and human-like behavior.
   - Preview movement behavior before running it against a host.
+  - Choose horizontal or vertical orientation. Vertical rotates the complete path without flattening the selected pattern. Preview and live movement share the same geometry and timing rules. Older one-way settings are treated as orientations rather than continuous drift toward an edge.
+  - Large movements are split into signed HID reports without losing distance. Stop cancels pending chunks; output failures are shown and retried with backoff.
+  - Movement is paced into small reports rather than sent as an immediate burst. Discrete strokes ease in/out; continuous curves keep moving through their waypoints. Large strokes take longer when needed to keep report sizes and speed bounded.
+  - Micro-wiggle pairs return to their relative anchor, square uses rounded corners, drift changes heading gradually, figure-eight uses finer curve samples, and pulse has stationary pauses. These are smoother generated patterns, not a guarantee of human-equivalent movement; host pointer acceleration and USB latency still affect the result.
+  - Tuning saves when a slider gesture finishes. Selecting the current pattern keeps its custom settings; browsing another pattern does not apply it automatically.
 
 - Scheduler
   - Define allowed time windows by day and time.
@@ -114,6 +119,10 @@ Note: HIDWiggle requires root and a physical Android device whose kernel support
 3. Configure auto-stop and pause rules.
 4. Save the schedule and start the jiggler when the device is connected to the host.
 
+When a saved time window pauses a running session, **Run now** bypasses only that
+window until the session stops. **Use schedule** returns to normal scheduling.
+Screen, charging, battery, manual-control, and auto-stop rules still apply.
+
 ### Testing HID Reports
 
 1. Open Test Mode.
@@ -137,21 +146,26 @@ Note: HIDWiggle requires root and a physical Android device whose kernel support
 
 Prerequisites:
 
-- Flutter stable toolchain
+- Flutter 3.50.1, pinned to commit `ae9b586f34a8443573f82ef57c3bf914a908cbf7`
 - Android SDK configured for Flutter
 - A rooted physical Android device for runtime validation
 
 Steps:
 
 ```bash
-flutter pub get
+flutter pub get --enforce-lockfile
+python3 tools/build_usbids_db.py
 flutter run
 ```
 
 Release builds:
 
-- Configure a proper release signing setup before publishing.
-- The current Gradle release build uses debug signing for local convenience.
+- Current release: **1.0.3+3**, Git tag `v1.0.3`.
+- Builds and GitHub uploads are performed locally. The GitHub workflow is manual-only and checks metadata without compiling APKs; pushes and tags do not start CI.
+- Use `flutter build apk --release --split-per-abi --no-tree-shake-icons` with the pinned SDK and committed lockfile.
+- Keep the same version code on every ABI split, verify each APK's embedded version and signing certificate, then publish the existing ABI-specific asset names with SHA-256 checksums.
+- The historical GitHub releases use an Android Debug-named signing certificate (SHA-256 `bb1475ed0f2c4610df81d60d7c09f6afb1e229252fa95273b81e56386a53d892`). Preserve that identity for existing installations; do not generate a new signing key during a release. Moving to a dedicated release key needs a separate migration plan.
+- The Flutter pin remains in `.github/workflows/release.yml` for source-build tooling. F-Droid builds from Git tags and uses its own signing identity; publishing a GitHub release does not guarantee F-Droid acceptance or publication.
 
 ## Troubleshooting
 
@@ -189,18 +203,42 @@ shared-gadget, and capability-verified Exynos/DWC3 paths.
 - Save Android's USB baseline durably before changing ConfigFS.
 - Validate HID descriptor bytes and discover device nodes from each function's allocation.
 - Preserve Android's stock functions and USB identity on shared-gadget controllers.
-- Restore and verify the baseline before reporting a session disarmed.
+- Restore and verify the baseline before reporting a session disabled.
 - Keep failed recovery metadata for retry; never replay a previous boot's bindings.
 - Refuse ambiguous controller ownership instead of unbinding another app's gadget.
+
+Each enable operation captures the current Android USB configuration, not a fixed
+default. Disable verifies that saved configuration, including stock function links,
+USB descriptors, power settings, and controller binding. Recovery failures retain
+the same snapshot for retry rather than replacing it with the modified session.
 
 Kernel gadget support, root permissions, available endpoints, and vendor USB HAL
 behavior still determine compatibility. This does not guarantee every rooted phone.
 On shared controllers, custom VID/PID settings do not replace Android's stock identity.
-Disarm older builds before upgrading. An active legacy session without a recovery
+Disable older builds before upgrading. An active legacy session without a recovery
 journal is not automatically rewritten; restore Android USB or reboot first.
 
 Native regression tests: run `./gradlew :app:testDebugUnitTest` from `android/`.
 These checks do not replace physical host-side keyboard/mouse testing.
+
+## App Updates
+
+Open **Settings > App updates** to check this app's stable GitHub releases and
+download the APK matching your device. Downloads are checked against GitHub's
+SHA-256 digest, package name, version, and installed signing certificate before
+Android asks you to confirm installation. Stop the USB session before updating.
+
+Update notifications are optional and off by default. Enabling them schedules
+network-connected checks approximately once a day; tapping a notification opens
+App updates. Android may defer background checks, and notifications must also be
+allowed in Android settings.
+
+F-Droid installations should be updated through F-Droid. GitHub APKs signed with
+a different key are rejected; the updater never uninstalls the app or bypasses
+Android's installation confirmation.
+
+Release assets must retain the existing `hidwiggle-<ABI>-release.apk` names
+for `arm64-v8a`, `armeabi-v7a`, and `x86_64`, and include GitHub's SHA-256 digest.
 
 ## Support
 

@@ -1,0 +1,7 @@
+- Improved USB start/stop compatibility and verified restoration.
+- Detects USB sessions already enabled by GadgetFS or TapDucky.
+- Smoother movement patterns with shape-preserving orientation.
+- Added temporary Run now schedule override.
+- Added verified GitHub updates and optional notifications.
+- Fixed nested settings navigation and refreshed the interface.
+- Updated dependencies and pinned Android build tooling.

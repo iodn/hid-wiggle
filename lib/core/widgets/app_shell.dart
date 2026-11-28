@@ -5,7 +5,8 @@ import '../routing/app_routes.dart';
 
 class AppShell extends StatelessWidget {
   final Widget child;
-  const AppShell({super.key, required this.child});
+  final GlobalKey<NavigatorState> navigatorKey;
+  const AppShell({super.key, required this.child, required this.navigatorKey});
 
   int _indexForLocation(String location) {
     if (location.startsWith(AppRoutes.modes)) return 1;
@@ -15,6 +16,8 @@ class AppShell extends StatelessWidget {
   }
 
   void _onTap(BuildContext context, int index) {
+    // Remove imperative detail pages before changing the router's section.
+    navigatorKey.currentState?.popUntil((route) => route.settings is Page);
     switch (index) {
       case 0:
         context.go(AppRoutes.dashboard);

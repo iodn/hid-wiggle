@@ -2,16 +2,13 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import '../../core/models/jiggle_config.dart';
 import '../../core/services/movement_patterns.dart';
+import '../../core/services/motion_frames.dart';
 
 class MovementPreview extends StatefulWidget {
   final JiggleConfig config;
   final double height;
 
-  const MovementPreview({
-    super.key,
-    required this.config,
-    this.height = 180,
-  });
+  const MovementPreview({super.key, required this.config, this.height = 180});
 
   @override
   State<MovementPreview> createState() => _MovementPreviewState();
@@ -30,6 +27,8 @@ class _MovementPreviewState extends State<MovementPreview>
   late final AnimationController _ticker;
   Duration _lastElapsed = Duration.zero;
   double _accumMs = 0;
+  late Iterator<MotionFrame> _frames;
+  late MotionFrame _nextFrame;
 
   @override
   void initState() {
@@ -50,17 +49,21 @@ class _MovementPreviewState extends State<MovementPreview>
   void didUpdateWidget(covariant MovementPreview oldWidget) {
     super.didUpdateWidget(oldWidget);
 
-    final changed = oldWidget.config.patternId != widget.config.patternId ||
+    final changed =
+        oldWidget.config.patternId != widget.config.patternId ||
         oldWidget.config.intervalMs != widget.config.intervalMs ||
         oldWidget.config.amplitudePx != widget.config.amplitudePx ||
         oldWidget.config.jitter != widget.config.jitter ||
         oldWidget.config.randomness != widget.config.randomness ||
         oldWidget.config.humanLike != widget.config.humanLike;
+    final directionChanged =
+        oldWidget.config.direction != widget.config.direction;
 
-    if (changed) {
+    if (changed || directionChanged) {
       _cfg = widget.config;
       _pattern = MovementPatternFactory.create(_cfg.patternId, _rng);
       _reset();
+      _lastElapsed = _ticker.lastElapsedDuration ?? Duration.zero;
     }
   }
 
@@ -76,7 +79,14 @@ class _MovementPreviewState extends State<MovementPreview>
     _pos = Offset.zero;
     _points.add(_pos);
     _accumMs = 0;
+    _nextPlan();
     _lastElapsed = Duration.zero;
+  }
+
+  void _nextPlan() {
+    _frames = movementFrames(_pattern.next(_cfg), _cfg, _rng).iterator;
+    _frames.moveNext();
+    _nextFrame = _frames.current;
   }
 
   void _onFrame() {
@@ -85,22 +95,22 @@ class _MovementPreviewState extends State<MovementPreview>
     _lastElapsed = elapsed;
 
     if (dt.isNaN || dt.isInfinite) return;
-    dt = dt.clamp(0, 50).toDouble();
-
-    final stepHz = _previewStepHz(_cfg.patternId);
-    final stepEveryMs = 1000.0 / stepHz;
+    dt = dt.clamp(0, 1000).toDouble();
 
     _accumMs += dt;
 
     var produced = 0;
-    while (_accumMs >= stepEveryMs && produced < 16) {
-      _accumMs -= stepEveryMs;
-
-      final step = _pattern.next(_cfg);
-      _pos = _pos.translate(step.dx.toDouble(), step.dy.toDouble());
+    while (_accumMs >= _nextFrame.delayMs && produced < 64) {
+      _accumMs -= _nextFrame.delayMs;
+      _pos = _pos.translate(_nextFrame.dx.toDouble(), _nextFrame.dy.toDouble());
       _points.add(_pos);
+      if (_frames.moveNext()) {
+        _nextFrame = _frames.current;
+      } else {
+        _nextPlan();
+      }
 
-      final maxPoints = 220;
+      final maxPoints = 420;
       if (_points.length > maxPoints) {
         _points.removeRange(0, _points.length - maxPoints);
       }
@@ -110,23 +120,6 @@ class _MovementPreviewState extends State<MovementPreview>
 
     if (produced > 0 && mounted) {
       setState(() {});
-    }
-  }
-
-  double _previewStepHz(String id) {
-    switch (id) {
-      case 'micro':
-        return 70;
-      case 'random_drift':
-        return 75;
-      case 'square':
-        return 62;
-      case 'figure8':
-        return 95;
-      case 'pulse':
-        return 80;
-      default:
-        return 70;
     }
   }
 
@@ -148,10 +141,7 @@ class _MovementPainter extends CustomPainter {
   final List<Offset> points;
   final ColorScheme scheme;
 
-  _MovementPainter({
-    required this.points,
-    required this.scheme,
-  });
+  _MovementPainter({required this.points, required this.scheme});
 
   @override
   void paint(Canvas canvas, Size size) {

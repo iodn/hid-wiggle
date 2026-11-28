@@ -25,19 +25,47 @@ class _ScheduleWindowEditorPageState
   late TimeOfDay _start;
   late TimeOfDay _end;
   bool _initialized = false;
+  bool _saving = false;
+
+  Future<void> _perform(Future<void> Function() operation) async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    try {
+      await operation();
+    } catch (error) {
+      if (mounted)
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('$error')));
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final settings = ref.watch(appSettingsControllerProvider).asData?.value;
     final scheduler = settings?.scheduler ?? ScheduleSettings.defaults();
 
+    if (settings == null) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Schedule window')),
+        body: Center(
+          child: Text(
+            ref.watch(appSettingsControllerProvider).hasError
+                ? 'Could not load settings'
+                : 'Loading',
+          ),
+        ),
+      );
+    }
+
     if (!_initialized) {
       final existing = widget.windowId == null
           ? null
-          : scheduler.windows
-              .where((w) => w.id == widget.windowId)
-              .firstOrNull;
-      final w = existing ??
+          : scheduler.windows.where((w) => w.id == widget.windowId).firstOrNull;
+      final w =
+          existing ??
           TimeWindow(
             id: widget.windowId ?? 'w_${DateTime.now().millisecondsSinceEpoch}',
             days: const [1, 2, 3, 4, 5],
@@ -54,7 +82,7 @@ class _ScheduleWindowEditorPageState
     final isEditing = widget.windowId != null;
     final startM = Formatters.minutesFromTimeOfDay(_start);
     final endM = Formatters.minutesFromTimeOfDay(_end);
-    final durationMin = (endM - startM).abs();
+    final durationMin = (endM - startM + 1440) % 1440;
 
     return Scaffold(
       appBar: AppBar(
@@ -62,7 +90,9 @@ class _ScheduleWindowEditorPageState
         actions: [
           IconButton(
             tooltip: 'Save',
-            onPressed: () => _save(context, scheduler),
+            onPressed: _saving
+                ? null
+                : () => _perform(() => _save(context, scheduler)),
             icon: const Icon(Icons.check),
           ),
         ],
@@ -103,9 +133,11 @@ class _ScheduleWindowEditorPageState
                   title: const Text('Start'),
                   subtitle: Text(Formatters.timeOfDay(_start)),
                   onTap: () async {
-                    final t =
-                        await showTimePicker(context: context, initialTime: _start);
-                    if (t != null) setState(() => _start = t);
+                    final t = await showTimePicker(
+                      context: context,
+                      initialTime: _start,
+                    );
+                    if (t != null && mounted) setState(() => _start = t);
                   },
                 ),
                 ListTile(
@@ -114,9 +146,11 @@ class _ScheduleWindowEditorPageState
                   title: const Text('End'),
                   subtitle: Text(Formatters.timeOfDay(_end)),
                   onTap: () async {
-                    final t =
-                        await showTimePicker(context: context, initialTime: _end);
-                    if (t != null) setState(() => _end = t);
+                    final t = await showTimePicker(
+                      context: context,
+                      initialTime: _end,
+                    );
+                    if (t != null && mounted) setState(() => _end = t);
                   },
                 ),
                 if (durationMin < 5)
@@ -140,14 +174,18 @@ class _ScheduleWindowEditorPageState
           ),
           const SizedBox(height: AppTokens.spaceLg),
           FilledButton.icon(
-            onPressed: () => _save(context, scheduler),
+            onPressed: _saving
+                ? null
+                : () => _perform(() => _save(context, scheduler)),
             icon: const Icon(Icons.check_circle_outline),
             label: const Text('Save window'),
           ),
           const SizedBox(height: AppTokens.spaceSm),
           if (isEditing)
             OutlinedButton.icon(
-              onPressed: () => _delete(context, scheduler),
+              onPressed: _saving
+                  ? null
+                  : () => _perform(() => _delete(context, scheduler)),
               icon: const Icon(Icons.delete_outline),
               label: const Text('Delete window'),
             ),
@@ -160,14 +198,21 @@ class _ScheduleWindowEditorPageState
   Future<void> _save(BuildContext context, ScheduleSettings scheduler) async {
     final days = _days.toList()..sort();
     if (days.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Select at least one day.')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Select at least one day.')));
       return;
     }
 
     final startM = Formatters.minutesFromTimeOfDay(_start);
     final endM = Formatters.minutesFromTimeOfDay(_end);
+
+    if (startM == endM) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Start and end must differ.')),
+      );
+      return;
+    }
 
     final updated = TimeWindow(
       id: _id,
@@ -183,7 +228,9 @@ class _ScheduleWindowEditorPageState
     ];
 
     final next = scheduler.copyWith(windows: nextWindows);
-    await ref.read(appSettingsControllerProvider.notifier).updateScheduler(next);
+    await ref
+        .read(appSettingsControllerProvider.notifier)
+        .updateScheduler(next);
     if (context.mounted) context.pop();
   }
 
@@ -193,7 +240,9 @@ class _ScheduleWindowEditorPageState
           .where((w) => w.id != _id)
           .toList(growable: false),
     );
-    await ref.read(appSettingsControllerProvider.notifier).updateScheduler(next);
+    await ref
+        .read(appSettingsControllerProvider.notifier)
+        .updateScheduler(next);
     if (context.mounted) context.pop();
   }
 }

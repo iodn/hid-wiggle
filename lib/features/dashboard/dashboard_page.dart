@@ -1,651 +1,288 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import '../../core/constants/app_tokens.dart';
 import '../../core/models/hid_gadget_profile.dart';
-import '../../core/models/jiggle_config.dart';
-import '../../core/models/usb_identity_settings.dart';
+import '../../core/platform/gadget_channel.dart';
 import '../../core/platform/gadget_providers.dart';
 import '../../core/routing/app_routes.dart';
-import '../../core/utils/formatters.dart';
-import '../../core/widgets/app_card.dart';
-import '../../core/widgets/section_header.dart';
-import '../../core/widgets/status_chip.dart';
 import '../../state/app_settings_controller.dart';
 import '../../state/jiggler_controller.dart';
+import '../../state/scheduler_enforcement_provider.dart';
 import '../modes/pattern_catalog.dart';
+import '../modes/movement_controls.dart';
+import '../modes/movement_preview.dart';
 
-class DashboardPage extends ConsumerWidget {
+class DashboardPage extends ConsumerStatefulWidget {
   const DashboardPage({super.key});
-
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    ref.watch(jigglerControllerProvider);
-    ref.listen(gadgetStatusStreamProvider, (prev, next) {
-      final status = next.asData?.value;
-      if (status == null) return;
-      if (status.state == 'ERROR' && (status.message?.trim().isNotEmpty ?? false)) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(status.message!.trim()),
-            backgroundColor: Theme.of(context).colorScheme.error,
-          ),
+  ConsumerState<DashboardPage> createState() => _DashboardPageState();
+}
+
+class _DashboardPageState extends ConsumerState<DashboardPage> {
+  bool _busy = false;
+  String? _error;
+  Future<void> _toggle(bool stop) async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final channel = ref.read(gadgetChannelProvider);
+      if (stop) {
+        await channel.deactivate();
+      } else {
+        final settings = await ref.read(appSettingsControllerProvider.future);
+        final usb = settings.usbIdentity;
+        await channel.activateProfile(
+          HidGadgetProfile.mouseBaseline(
+            vendorId: usb.vendorId,
+            productId: usb.productId,
+            manufacturer: usb.manufacturer,
+            product: usb.product,
+            serialNumber: usb.serialNumber,
+            maxPowerMa: usb.maxPowerMa,
+          ).toMap(),
         );
       }
-    });
-
-    final theme = Theme.of(context);
-    final settings = ref.watch(appSettingsControllerProvider).asData?.value;
-    final config = settings?.jiggle ?? JiggleConfig.defaults();
-    final usb = settings?.usbIdentity ?? UsbIdentitySettings.defaults();
-    final pattern = PatternCatalog.byId(config.patternId);
-
-    final statusAsync = ref.watch(gadgetStatusProvider);
-    final status = statusAsync.asData?.value;
-    final stateStr = status?.state ?? 'IDLE';
-    final isActive = stateStr == 'ACTIVE';
-    final isActivating = stateStr == 'ACTIVATING';
-    final isRunning = isActive || isActivating;
-
-    final rootAvailable = status?.rootAvailable ?? false;
-    final hidSupported = status?.supportAvailable ?? false;
-    final canActivate = rootAvailable && hidSupported;
-
-    return Scaffold(
-      appBar: AppBar(
-        title: Row(
-          children: [
-            Icon(Icons.mouse, color: theme.colorScheme.primary),
-            const SizedBox(width: 8),
-            const Text('HIDWiggle'),
-          ],
-        ),
-        actions: [
-          IconButton(
-            tooltip: 'Testing Lab',
-            onPressed: () => context.push(AppRoutes.testMode),
-            icon: const Icon(Icons.science_outlined),
-          ),
-        ],
-      ),
-      body: ListView(
-        padding: const EdgeInsets.all(AppTokens.spaceMd),
-        children: [
-          // Root warning banner
-          if (!rootAvailable) ...[
-            Container(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [
-                    theme.colorScheme.errorContainer,
-                    theme.colorScheme.errorContainer.withOpacity(0.7),
-                  ],
-                ),
-                borderRadius: BorderRadius.circular(AppTokens.radiusLg),
-                border: Border.all(
-                  color: theme.colorScheme.error.withOpacity(0.3),
-                  width: 2,
-                ),
-              ),
-              padding: const EdgeInsets.all(AppTokens.spaceMd),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(
-                    Icons.security,
-                    color: theme.colorScheme.error,
-                    size: 40,
-                  ),
-                  const SizedBox(width: AppTokens.spaceMd),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Root Access Required',
-                          style: theme.textTheme.titleLarge?.copyWith(
-                            color: theme.colorScheme.error,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          'HIDWiggle needs root privileges to create USB gadgets through Linux configfs. '
-                          'This allows your Android device to emulate a USB mouse/keyboard.',
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            color: theme.colorScheme.onErrorContainer,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        Row(
-                          children: [
-                            Icon(
-                              Icons.info_outline,
-                              size: 16,
-                              color: theme.colorScheme.onErrorContainer,
-                            ),
-                            const SizedBox(width: 4),
-                            Expanded(
-                              child: Text(
-                                'The app cannot function without root access',
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: theme.colorScheme.onErrorContainer,
-                                  fontStyle: FontStyle.italic,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: AppTokens.spaceLg),
-          ],
-
-          // Main control card
-          Container(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: isActive
-                    ? [
-                        theme.colorScheme.primaryContainer,
-                        theme.colorScheme.primaryContainer.withOpacity(0.7),
-                      ]
-                    : [
-                        theme.colorScheme.surfaceContainerHighest,
-                        theme.colorScheme.surfaceContainerHigh,
-                      ],
-              ),
-              borderRadius: BorderRadius.circular(AppTokens.radiusLg),
-              border: Border.all(
-                color: isActive
-                    ? theme.colorScheme.primary.withOpacity(0.3)
-                    : theme.colorScheme.outline.withOpacity(0.2),
-                width: 2,
-              ),
-            ),
-            padding: const EdgeInsets.all(AppTokens.spaceLg),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: isActive
-                            ? theme.colorScheme.primary
-                            : theme.colorScheme.surfaceContainerHighest,
-                        shape: BoxShape.circle,
-                      ),
-                      child: Icon(
-                        isActive
-                            ? Icons.play_arrow
-                            : isActivating
-                                ? Icons.hourglass_empty
-                                : Icons.stop,
-                        color: isActive
-                            ? theme.colorScheme.onPrimary
-                            : theme.colorScheme.onSurfaceVariant,
-                        size: 32,
-                      ),
-                    ),
-                    const SizedBox(width: AppTokens.spaceMd),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            isActive
-                                ? 'Jiggler Active'
-                                : isActivating
-                                    ? 'Starting Up…'
-                                    : 'Ready to Start',
-                            style: theme.textTheme.headlineSmall?.copyWith(
-                              color: isActive
-                                  ? theme.colorScheme.primary
-                                  : theme.colorScheme.onSurface,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            isActive
-                                ? 'Mouse movements active • Keeping your session alive'
-                                : isActivating
-                                    ? 'Initializing USB gadget and binding controller…'
-                                    : 'Configure your movement pattern and tap Start',
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              color: isActive
-                                  ? theme.colorScheme.onPrimaryContainer
-                                  : theme.colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: AppTokens.spaceLg),
-                FilledButton.icon(
-                  onPressed: (isActivating || !canActivate)
-                      ? null
-                      : () async {
-                          if (isActive) {
-                            await ref.read(gadgetChannelProvider).deactivate();
-                            return;
-                          }
-                          await _activate(context, ref, usb);
-                        },
-                  icon: Icon(
-                    isActive ? Icons.stop_circle : Icons.play_circle,
-                    size: 24,
-                  ),
-                  label: Text(
-                    isActive ? 'Stop Jiggler' : 'Start Jiggler',
-                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                  ),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: isActive
-                        ? theme.colorScheme.error
-                        : theme.colorScheme.primary,
-                    foregroundColor: isActive
-                        ? theme.colorScheme.onError
-                        : theme.colorScheme.onPrimary,
-                    padding: const EdgeInsets.symmetric(vertical: 18),
-                    textStyle: theme.textTheme.titleMedium,
-                  ),
-                ),
-                if (!canActivate && !isActivating) ...[
-                  const SizedBox(height: AppTokens.spaceSm),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        Icons.warning_amber,
-                        size: 16,
-                        color: theme.colorScheme.error,
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        !rootAvailable
-                            ? 'Root access required'
-                            : 'USB gadget not supported',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.error,
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-                const SizedBox(height: AppTokens.spaceMd),
-                const Divider(),
-                const SizedBox(height: AppTokens.spaceMd),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: () => context.go(AppRoutes.modes),
-                        icon: const Icon(Icons.tune),
-                        label: const Text('Pattern'),
-                        style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: AppTokens.spaceSm),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: () => _showQuickIntervalSheet(context, ref),
-                        icon: const Icon(Icons.speed),
-                        label: const Text('Speed'),
-                        style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: AppTokens.spaceLg),
-
-          // Current pattern card
-          SectionHeader(
-            title: 'Active Movement Pattern',
-            subtitle: 'Current jiggler behavior and timing.',
-            trailing: TextButton.icon(
-              onPressed: () => context.push('${AppRoutes.modes}/${pattern.id}'),
-              icon: const Icon(Icons.edit, size: 18),
-              label: const Text('Customize'),
-            ),
-          ),
-          const SizedBox(height: AppTokens.spaceSm),
-          AppCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: theme.colorScheme.primaryContainer,
-                        borderRadius: BorderRadius.circular(AppTokens.radiusSm),
-                      ),
-                      child: Icon(
-                        Icons.gesture,
-                        color: theme.colorScheme.primary,
-                        size: 24,
-                      ),
-                    ),
-                    const SizedBox(width: AppTokens.spaceMd),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            pattern.name,
-                            style: theme.textTheme.titleLarge?.copyWith(
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            pattern.description,
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: AppTokens.spaceMd),
-                Container(
-                  padding: const EdgeInsets.all(AppTokens.spaceSm),
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.surfaceContainerHighest.withOpacity(0.5),
-                    borderRadius: BorderRadius.circular(AppTokens.radiusSm),
-                  ),
-                  child: Text(
-                    pattern.preview,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      fontStyle: FontStyle.italic,
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: AppTokens.spaceMd),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    _buildParameterChip(
-                      theme,
-                      Icons.speed,
-                      'Speed',
-                      Formatters.intervalFromMs(config.intervalMs),
-                    ),
-                    _buildParameterChip(
-                      theme,
-                      Icons.open_with,
-                      'Distance',
-                      Formatters.px(config.amplitudePx),
-                    ),
-                    _buildParameterChip(
-                      theme,
-                      Icons.psychology,
-                      'Human-like',
-                      Formatters.percent(config.humanLike),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: AppTokens.spaceLg),
-
-          // System status card
-          const SectionHeader(
-            title: 'System Requirements',
-            subtitle: 'Hardware and software capabilities.',
-          ),
-          const SizedBox(height: AppTokens.spaceSm),
-          AppCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    StatusChip(
-                      icon: rootAvailable ? Icons.check_circle : Icons.cancel,
-                      label: rootAvailable ? 'Root Access' : 'No Root Access',
-                      emphasized: true,
-                      color: rootAvailable
-                          ? Colors.green.shade600
-                          : Colors.red.shade600,
-                    ),
-                    StatusChip(
-                      icon: hidSupported ? Icons.check_circle : Icons.cancel,
-                      label: hidSupported ? 'USB Gadget Ready' : 'USB Gadget Missing',
-                      emphasized: true,
-                      color: hidSupported
-                          ? Colors.green.shade600
-                          : Colors.red.shade600,
-                    ),
-                    StatusChip(
-                      icon: Icons.usb,
-                      label: 'Controllers: ${status?.udcList.length ?? 0}',
-                      color: theme.colorScheme.secondaryContainer,
-                    ),
-                    StatusChip(
-                      icon: isRunning ? Icons.power : Icons.power_off,
-                      label: isRunning ? 'Running' : 'Stopped',
-                      color: isRunning
-                          ? theme.colorScheme.primaryContainer
-                          : theme.colorScheme.surfaceContainerHighest,
-                    ),
-                  ],
-                ),
-                if ((status?.message?.trim().isNotEmpty ?? false)) ...[
-                  const SizedBox(height: AppTokens.spaceMd),
-                  const Divider(),
-                  const SizedBox(height: AppTokens.spaceMd),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Icon(
-                        Icons.info_outline,
-                        size: 20,
-                        color: theme.colorScheme.primary,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          status!.message!.trim(),
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ],
-            ),
-          ),
-          const SizedBox(height: AppTokens.spaceLg),
-
-          // Device identity info
-          Container(
-            padding: const EdgeInsets.all(AppTokens.spaceSm),
-            decoration: BoxDecoration(
-              color: theme.colorScheme.surfaceContainerHighest.withOpacity(0.3),
-              borderRadius: BorderRadius.circular(AppTokens.radiusSm),
-              border: Border.all(
-                color: theme.colorScheme.outline.withOpacity(0.2),
-              ),
-            ),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.fingerprint,
-                  size: 16,
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    'Device Identity: ${usb.manufacturer} ${usb.product} • ${usb.vidPidLabel}',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 48),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildParameterChip(ThemeData theme, IconData icon, String label, String value) {
-    return Container(
-      padding: const EdgeInsets.symmetric(
-        horizontal: 12,
-        vertical: 8,
-      ),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.secondaryContainer.withOpacity(0.5),
-        borderRadius: BorderRadius.circular(AppTokens.radiusSm),
-        border: Border.all(
-          color: theme.colorScheme.secondary.withOpacity(0.2),
-        ),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 16, color: theme.colorScheme.secondary),
-          const SizedBox(width: 6),
-          Text(
-            '$label: ',
-            style: theme.textTheme.bodySmall?.copyWith(
-              fontWeight: FontWeight.w600,
-              color: theme.colorScheme.onSecondaryContainer,
-            ),
-          ),
-          Text(
-            value,
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.onSecondaryContainer,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _activate(BuildContext context, WidgetRef ref, UsbIdentitySettings usb) async {
-    final profile = HidGadgetProfile.mouseBaseline(
-      vendorId: usb.vendorId,
-      productId: usb.productId,
-      manufacturer: usb.manufacturer,
-      product: usb.product,
-      serialNumber: usb.serialNumber,
-      maxPowerMa: usb.maxPowerMa,
-    );
-
-    try {
-      await ref.read(gadgetChannelProvider).activateProfile(profile.toMap());
-    } catch (e) {
-      if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Failed to start: $e'),
-          backgroundColor: Theme.of(context).colorScheme.error,
-        ),
-      );
+    } catch (error) {
+      if (mounted)
+        setState(
+          () => _error = error is GadgetFailure ? error.message : '$error',
+        );
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 
-  Future<void> _showQuickIntervalSheet(BuildContext context, WidgetRef ref) async {
-    final settings = ref.read(appSettingsControllerProvider).asData?.value;
-    final cfg = settings?.jiggle;
-    if (cfg == null) return;
-
-    var ms = cfg.intervalMs.clamp(80, 30000);
-
-    await showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setState) {
-            return Padding(
-              padding: const EdgeInsets.all(AppTokens.spaceLg),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text('Movement Speed', style: Theme.of(ctx).textTheme.headlineSmall),
-                  const SizedBox(height: 8),
-                  Text(
-                    'How frequently the jiggler sends mouse movements. Lower = faster.',
-                    style: Theme.of(ctx).textTheme.bodyMedium,
-                  ),
-                  const SizedBox(height: AppTokens.spaceLg),
-                  Row(
-                    children: [
-                      const Icon(Icons.speed),
-                      const SizedBox(width: 12),
-                      Text(
-                        Formatters.intervalFromMs(ms),
-                        style: Theme.of(ctx).textTheme.headlineSmall?.copyWith(
-                              color: Theme.of(ctx).colorScheme.primary,
-                              fontWeight: FontWeight.bold,
+  @override
+  Widget build(BuildContext context) {
+    ref.watch(jigglerControllerProvider);
+    final settingsAsync = ref.watch(appSettingsControllerProvider);
+    final settings = settingsAsync.asData?.value;
+    final statusAsync = ref.watch(gadgetStatusProvider);
+    final status = statusAsync.asData?.value;
+    final active = status?.state == 'ACTIVE';
+    final external = status?.state == 'EXTERNAL';
+    final recovery = status?.state == 'ERROR';
+    final busy = _busy || status?.state == 'ACTIVATING';
+    final enforcement = active ? ref.watch(schedulerEnforcementProvider) : null;
+    final runNow = ref.watch(scheduleWindowOverrideProvider);
+    final outputError = ref.watch(jigglerErrorProvider);
+    final error =
+        _error ??
+        (recovery ? status?.message : null) ??
+        outputError ??
+        (settingsAsync.hasError ? '${settingsAsync.error}' : null) ??
+        (statusAsync.hasError ? '${statusAsync.error}' : null);
+    final state = busy
+        ? 'Updating session'
+        : recovery
+        ? 'Recovery needed'
+        : external
+        ? 'USB already enabled'
+        : active
+        ? (enforcement?.shouldPause == true
+              ? 'Paused'
+              : outputError != null
+              ? 'Retrying output'
+              : runNow
+              ? 'Running now'
+              : 'Running')
+        : status == null
+        ? 'Checking USB'
+        : 'Stopped';
+    final ready =
+        settings != null &&
+        status?.rootAvailable == true &&
+        status?.supportAvailable == true;
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('HIDWiggle'),
+        actions: [
+          IconButton(
+            tooltip: 'Testing Lab',
+            icon: const Icon(Icons.science_outlined),
+            onPressed: () => context.push(AppRoutes.testMode),
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 760),
+            child: ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final heading = Row(
+                      children: [
+                        Icon(active ? Icons.mouse : Icons.mouse_outlined),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Semantics(
+                            liveRegion: true,
+                            child: Text(
+                              state,
+                              style: Theme.of(context).textTheme.titleMedium,
                             ),
+                          ),
+                        ),
+                      ],
+                    );
+                    final button = FilledButton.icon(
+                      key: const ValueKey('jiggler-toggle'),
+                      onPressed:
+                          !busy && !external && (active || recovery || ready)
+                          ? () => _toggle(active || recovery)
+                          : null,
+                      icon: busy
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : Icon(
+                              active || recovery
+                                  ? Icons.stop
+                                  : Icons.play_arrow,
+                            ),
+                      label: Text(
+                        external
+                            ? 'In use'
+                            : recovery
+                            ? 'Retry stop'
+                            : active
+                            ? 'Stop'
+                            : 'Start',
+                      ),
+                    );
+                    if (constraints.maxWidth < 330 ||
+                        MediaQuery.textScalerOf(context).scale(14) > 20) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [heading, const SizedBox(height: 12), button],
+                      );
+                    }
+                    return Row(
+                      children: [
+                        Expanded(child: heading),
+                        const SizedBox(width: 8),
+                        button,
+                      ],
+                    );
+                  },
+                ),
+                if (external && status?.message != null)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    child: Text(status!.message!),
+                  ),
+                if (status != null &&
+                    !active &&
+                    !recovery &&
+                    (!status.rootAvailable || !status.supportAvailable))
+                  Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: Text(
+                      !status.rootAvailable
+                          ? 'Root access required'
+                          : 'USB gadget support unavailable',
+                    ),
+                  ),
+                if (error != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: Text(
+                      error,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                    ),
+                  ),
+                if (enforcement != null && enforcement.reasons.isNotEmpty)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.schedule),
+                    title: Text(enforcement.reasons.join(', ')),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => context.go(AppRoutes.scheduler),
+                  ),
+                if (active &&
+                    (runNow ||
+                        enforcement!.reasons.contains(
+                          'Outside scheduled window',
+                        )))
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      onPressed: busy
+                          ? null
+                          : () => ref
+                                .read(scheduleWindowOverrideProvider.notifier)
+                                .set(!runNow),
+                      icon: Icon(runNow ? Icons.schedule : Icons.play_arrow),
+                      label: Text(runNow ? 'Use schedule' : 'Run now'),
+                    ),
+                  ),
+                const SizedBox(height: 20),
+                const Divider(),
+                if (settings != null) ...[
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      PatternCatalog.byId(settings.jiggle.patternId).name,
+                    ),
+                    trailing: IconButton(
+                      tooltip: 'Choose pattern',
+                      icon: const Icon(Icons.tune),
+                      onPressed: () => context.go(AppRoutes.modes),
+                    ),
+                  ),
+                  MovementPreview(config: settings.jiggle, height: 140),
+                  const SizedBox(height: 16),
+                  MovementControls(
+                    config: settings.jiggle,
+                    onSave: ref
+                        .read(appSettingsControllerProvider.notifier)
+                        .updateJiggle,
+                  ),
+                  const SizedBox(height: 16),
+                  ExpansionTile(
+                    tilePadding: EdgeInsets.zero,
+                    title: const Text('USB identity'),
+                    leading: const Icon(Icons.usb),
+                    children: [
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(
+                          '${settings.usbIdentity.manufacturer} ${settings.usbIdentity.product}',
+                        ),
+                        subtitle: Text(settings.usbIdentity.vidPidLabel),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: active || busy
+                            ? null
+                            : () => context.push(AppRoutes.usbIdentity),
                       ),
                     ],
                   ),
-                  Slider(
-                    min: 80,
-                    max: 30000,
-                    divisions: null,
-                    value: ms.toDouble(),
-                    onChanged: (v) => setState(() => ms = v.round()),
-                  ),
-                  const SizedBox(height: AppTokens.spaceMd),
-                  FilledButton.icon(
-                    onPressed: () async {
-                      final next = cfg.copyWith(intervalMs: ms);
-                      await ref.read(appSettingsControllerProvider.notifier).updateJiggle(next);
-                      if (ctx.mounted) Navigator.of(ctx).pop();
-                    },
-                    icon: const Icon(Icons.check),
-                    label: const Text('Apply Changes'),
-                    style: FilledButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                    ),
-                  ),
-                  const SizedBox(height: AppTokens.spaceSm),
-                ],
-              ),
-            );
-          },
-        );
-      },
+                ] else if (settingsAsync.hasError)
+                  TextButton.icon(
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('Retry settings'),
+                    onPressed: () =>
+                        ref.invalidate(appSettingsControllerProvider),
+                  )
+                else
+                  const Center(child: CircularProgressIndicator()),
+                const SizedBox(height: 24),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

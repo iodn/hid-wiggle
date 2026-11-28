@@ -99,28 +99,38 @@ class GadgetManager(
         val udcs = if (rootOk) listUdcs() else emptyList()
         val supportOk = rootOk && configfsOk && udcs.isNotEmpty()
 
-        var state = current.state
+        var state = if (current.state == "EXTERNAL") "IDLE" else current.state
         var activeId = current.activeProfileId
-        var msg = current.message
+        var msg = current.message.takeUnless { current.state == "EXTERNAL" }
 
         val recover = restoreFromPrefs || !startupRecoveryChecked
         if (rootOk) {
             startupRecoveryChecked = true
             try {
+                val peer = if (supportOk) foreignUsbSession() else null
+                if (peer != null) {
+                    val next = current.copy(rootAvailable = rootOk, supportAvailable = supportOk,
+                        udcList = udcs, state = "EXTERNAL", activeProfileId = null,
+                        message = "USB gadget enabled by " + peer.displayName +
+                            ". Stop it in that app before switching.")
+                    statusRef.set(next)
+                    emit(next)
+                    return next
+                }
                 if (recover && usbSession.pending) {
-                    usbSession.disarm()
+                    usbSession.disable()
                     prefs.clearActive()
                     prefs.clearUsbSnapshot()
                     stopForeground()
                     state = "IDLE"
                     activeId = null
-                    msg = "Session disarmed."
+                    msg = "Session disabled."
                 } else if (state == "ACTIVE") {
                     val (record, endpoints) = usbSession.resume()
                     prefs.setActive(record.profileId, record.role, record.gadget, endpoints.keyboard, endpoints.mouse)
                 } else if (usbSession.pending) {
                     state = "ERROR"
-                    msg = msg ?: "USB recovery is pending. Disarm to retry."
+                    msg = msg ?: "USB recovery is pending. Disable to retry."
                 } else if (recover && !prefs.activeGadgetDir.isNullOrBlank()) {
                     val oldDir = prefs.activeGadgetDir!!
                     // Shared-gadget paths are only cached hints; the journal owns recovery.
@@ -199,6 +209,9 @@ class GadgetManager(
             return
         }
         try {
+            check(foreignUsbSession() == null) {
+                "Another app owns the USB gadget. Stop its session before switching."
+            }
             if (usbSession.pending || prefs.activeGadgetDir != null) {
                 deactivate()
                 check(!usbSession.pending && prefs.activeGadgetDir == null) {
@@ -206,12 +219,12 @@ class GadgetManager(
                 }
             }
             setState("ACTIVATING", profile.id, "Preparing USB session...")
-            val (record, endpoints) = usbSession.arm(profile)
+            val (record, endpoints) = usbSession.enable(profile)
             prefs.setActive(profile.id, record.role, record.gadget, endpoints.keyboard, endpoints.mouse)
             startForeground("USB gadget active: " + profile.name)
             setState("ACTIVE", profile.id,
                 if (record.shared) "Shared Android USB gadget; stock USB identity preserved." else null)
-            log.log("usb", "Armed " + record.controller + " using " +
+            log.log("usb", "Enabled " + record.controller + " using " +
                 (if (record.shared) "shared stock functions" else "a separate gadget"))
         } catch (failure: Throwable) {
             setError(failure.message ?: "USB setup failed.")
@@ -220,8 +233,17 @@ class GadgetManager(
 
     @Synchronized
     fun deactivate() {
+        try {
+            if (foreignUsbSession() != null) {
+                refreshAndEmitStatus(restoreFromPrefs = false)
+                return
+            }
+        } catch (failure: Throwable) {
+            setError(failure.message ?: "Could not verify USB session ownership.")
+            return
+        }
         val current = statusRef.get()
-        setState("ACTIVATING", current.activeProfileId, "Disarming session...")
+        setState("ACTIVATING", current.activeProfileId, "Disabling session...")
         try {
             val (record, endpoints) = usbSession.resume()
             prefs.setActive(record.profileId, record.role, record.gadget, endpoints.keyboard, endpoints.mouse)
@@ -233,14 +255,14 @@ class GadgetManager(
             check(usbSession.pending || prefs.activeGadgetDir == null) {
                 "This older session has no recovery journal. Restore Android USB before switching."
             }
-            usbSession.disarm()
+            usbSession.disable()
             prefs.clearActive()
             prefs.clearUsbSnapshot()
             stopForeground()
-            setState("IDLE", null, "Session disarmed.")
-            log.log("usb", "Session disarmed and Android USB layout verified")
+            setState("IDLE", null, "Session disabled.")
+            log.log("usb", "Session disabled and Android USB layout verified")
         } catch (failure: Throwable) {
-            setError(failure.message ?: "USB recovery is pending. Disarm to retry.")
+            setError(failure.message ?: "USB recovery is pending. Disable to retry.")
         }
     }
 
@@ -256,12 +278,7 @@ class GadgetManager(
         if (current.state != "ACTIVE") throw IllegalStateException("Gadget is not active")
         val path = prefs.activeMouseDev ?: throw IllegalStateException("Mouse HID device not available")
 
-        val report = byteArrayOf(
-            (buttons and 0xFF).toByte(),
-            (dx.coerceIn(-127, 127) and 0xFF).toByte(),
-            (dy.coerceIn(-127, 127) and 0xFF).toByte(),
-            (wheel.coerceIn(-127, 127) and 0xFF).toByte(),
-        )
+        val report = HidSpec.mouseReport(dx, dy, wheel, buttons)
 
         writeMouseReport(path, report)
         log.log("test", "Mouse report to $path dx=$dx dy=$dy wheel=$wheel buttons=$buttons")
@@ -509,7 +526,7 @@ class GadgetManager(
         }
     }
 
-    /** Bound writes so disconnecting the host cannot stall disarm indefinitely. */
+    /** Bound writes so disconnecting the host cannot stall disable indefinitely. */
     private fun writeMouseReport(path: String, bytes: ByteArray) {
         val octal = bytes.joinToString("") { String.format(Locale.US, "\\%03o", it.toInt() and 0xff) }
         val command = "test -c " + shQuote(path) + " && printf '" + octal + "' > " + shQuote(path)
@@ -555,11 +572,29 @@ class GadgetManager(
         }
     }
 
+    fun setMovementAwake(active: Boolean) {
+        if (statusRef.get().state != "ACTIVE") return
+        context.startService(Intent(context, GadgetForegroundService::class.java).apply {
+            putExtra(GadgetForegroundService.EXTRA_AWAKE, active)
+        })
+    }
+
     private fun stopForeground() {
         try {
             context.stopService(Intent(context, GadgetForegroundService::class.java))
         } catch (_: Throwable) {
         }
+    }
+
+    fun requireSessionState(expected: String) {
+        val current = statusRef.get()
+        check(current.state == expected) { current.message ?: "USB session did not reach $expected." }
+    }
+
+    private fun foreignUsbSession(): UsbPeerSession? {
+        val result = root.exec(UsbPeerSession.buildInventoryScript(), timeoutSec = 5, logOutput = false)
+        check(result.ok) { "Could not verify USB session ownership." }
+        return UsbPeerSession.parse(result.stdout).firstOrNull { it.owner != "hidwiggle" }
     }
 
     private fun setState(state: String, activeProfileId: String?, message: String?) {

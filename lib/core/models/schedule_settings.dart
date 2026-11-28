@@ -16,19 +16,12 @@ class ScheduleSettings {
   });
 
   factory ScheduleSettings.defaults() => ScheduleSettings(
-        windows: const [
-          TimeWindow(
-            id: 'weekday_9_18',
-            days: [1, 2, 3, 4, 5],
-            startMinutes: 9 * 60,
-            endMinutes: 18 * 60,
-          ),
-        ],
-        autoStopMinutes: 0,
-        pauseWhenScreenOff: true,
-        pauseWhenCharging: false,
-        pauseWhenBatteryLow: true,
-      );
+    windows: const [],
+    autoStopMinutes: 0,
+    pauseWhenScreenOff: true,
+    pauseWhenCharging: false,
+    pauseWhenBatteryLow: true,
+  );
 
   ScheduleSettings copyWith({
     List<TimeWindow>? windows,
@@ -47,12 +40,12 @@ class ScheduleSettings {
   }
 
   Map<String, dynamic> toJson() => {
-        'windows': windows.map((w) => w.toJson()).toList(),
-        'autoStopMinutes': autoStopMinutes,
-        'pauseWhenScreenOff': pauseWhenScreenOff,
-        'pauseWhenCharging': pauseWhenCharging,
-        'pauseWhenBatteryLow': pauseWhenBatteryLow,
-      };
+    'windows': windows.map((w) => w.toJson()).toList(),
+    'autoStopMinutes': autoStopMinutes,
+    'pauseWhenScreenOff': pauseWhenScreenOff,
+    'pauseWhenCharging': pauseWhenCharging,
+    'pauseWhenBatteryLow': pauseWhenBatteryLow,
+  };
 
   factory ScheduleSettings.fromJson(Map<String, dynamic> json) {
     final rawWindows = json['windows'];
@@ -67,13 +60,16 @@ class ScheduleSettings {
       }
     }
     return ScheduleSettings(
-      windows: windows.isEmpty ? ScheduleSettings.defaults().windows : windows,
+      windows: rawWindows is List
+          ? windows
+          : ScheduleSettings.defaults().windows,
       autoStopMinutes: (json['autoStopMinutes'] as num?)?.toInt() ?? 0,
       pauseWhenScreenOff: json['pauseWhenScreenOff'] is bool
           ? json['pauseWhenScreenOff'] as bool
           : true,
-      pauseWhenCharging:
-          json['pauseWhenCharging'] is bool ? json['pauseWhenCharging'] as bool : false,
+      pauseWhenCharging: json['pauseWhenCharging'] is bool
+          ? json['pauseWhenCharging'] as bool
+          : false,
       pauseWhenBatteryLow: json['pauseWhenBatteryLow'] is bool
           ? json['pauseWhenBatteryLow'] as bool
           : true,

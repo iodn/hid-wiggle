@@ -9,11 +9,19 @@ import '../../core/widgets/app_card.dart';
 import '../../core/widgets/section_header.dart';
 import '../../state/app_settings_controller.dart';
 
-class SchedulerPage extends ConsumerWidget {
+class SchedulerPage extends ConsumerStatefulWidget {
   const SchedulerPage({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<SchedulerPage> createState() => _SchedulerPageState();
+}
+
+class _SchedulerPageState extends ConsumerState<SchedulerPage> {
+  bool _saving = false;
+  int? _stopMinutes;
+
+  @override
+  Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final settings = ref.watch(appSettingsControllerProvider).asData?.value;
     final scheduler = settings?.scheduler ?? ScheduleSettings.defaults();
@@ -39,7 +47,8 @@ class SchedulerPage extends ConsumerWidget {
         children: [
           const SectionHeader(
             title: 'Time windows',
-            subtitle: 'When active, the wiggle loop is paused outside these windows.',
+            subtitle:
+                'When active, the wiggle loop is paused outside these windows.',
           ),
           const SizedBox(height: AppTokens.spaceSm),
           if (scheduler.windows.isEmpty)
@@ -55,33 +64,47 @@ class SchedulerPage extends ConsumerWidget {
               const SizedBox(height: AppTokens.spaceMd),
             ],
           const SizedBox(height: AppTokens.spaceLg),
-          const SectionHeader(
-            title: 'Automation rules',
-            subtitle: 'Some device-based rules require platform signals and may be stubbed.',
-          ),
+          const SectionHeader(title: 'Automation rules'),
           const SizedBox(height: AppTokens.spaceSm),
           AppCard(
             child: Column(
               children: [
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
+                  title: const Text('Pause when charging'),
+                  value: scheduler.pauseWhenCharging,
+                  onChanged: _saving || settings == null
+                      ? null
+                      : (v) => _update(
+                          ref,
+                          scheduler.copyWith(pauseWhenCharging: v),
+                        ),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
                   title: const Text('Pause when screen is off'),
-                  subtitle: const Text('Avoid background activity when the display is off.'),
-                  value: scheduler.pauseWhenScreenOff,
-                  onChanged: (v) => _update(
-                    ref,
-                    scheduler.copyWith(pauseWhenScreenOff: v),
+                  subtitle: const Text(
+                    'Avoid background activity when the display is off.',
                   ),
+                  value: scheduler.pauseWhenScreenOff,
+                  onChanged: _saving || settings == null
+                      ? null
+                      : (v) => _update(
+                          ref,
+                          scheduler.copyWith(pauseWhenScreenOff: v),
+                        ),
                 ),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Pause when battery is low'),
                   subtitle: const Text('Reduce risk of unexpected drain.'),
                   value: scheduler.pauseWhenBatteryLow,
-                  onChanged: (v) => _update(
-                    ref,
-                    scheduler.copyWith(pauseWhenBatteryLow: v),
-                  ),
+                  onChanged: _saving || settings == null
+                      ? null
+                      : (v) => _update(
+                          ref,
+                          scheduler.copyWith(pauseWhenBatteryLow: v),
+                        ),
                 ),
                 const Divider(),
                 ListTile(
@@ -89,20 +112,27 @@ class SchedulerPage extends ConsumerWidget {
                   leading: const Icon(Icons.timer_off_outlined),
                   title: const Text('Auto stop after'),
                   subtitle: Text(
-                    scheduler.autoStopMinutes == 0
+                    (_stopMinutes ?? scheduler.autoStopMinutes) == 0
                         ? 'Disabled'
-                        : '${scheduler.autoStopMinutes} minutes',
+                        : '${_stopMinutes ?? scheduler.autoStopMinutes} minutes',
                   ),
                 ),
                 Slider(
                   min: 0,
                   max: 240,
                   divisions: 24,
-                  value: scheduler.autoStopMinutes.toDouble().clamp(0, 240),
-                  onChanged: (v) => _update(
-                    ref,
-                    scheduler.copyWith(autoStopMinutes: v.round()),
-                  ),
+                  value: (_stopMinutes ?? scheduler.autoStopMinutes)
+                      .toDouble()
+                      .clamp(0, 240),
+                  onChanged: _saving || settings == null
+                      ? null
+                      : (v) => setState(() => _stopMinutes = v.round()),
+                  onChangeEnd: _saving || settings == null
+                      ? null
+                      : (v) => _update(
+                          ref,
+                          scheduler.copyWith(autoStopMinutes: v.round()),
+                        ),
                 ),
               ],
             ),
@@ -115,8 +145,12 @@ class SchedulerPage extends ConsumerWidget {
 
   Widget _windowCard(BuildContext context, ThemeData theme, TimeWindow w) {
     final days = _daysLabel(w.days);
-    final start = Formatters.timeOfDay(Formatters.timeOfDayFromMinutes(w.startMinutes));
-    final end = Formatters.timeOfDay(Formatters.timeOfDayFromMinutes(w.endMinutes));
+    final start = Formatters.timeOfDay(
+      Formatters.timeOfDayFromMinutes(w.startMinutes),
+    );
+    final end = Formatters.timeOfDay(
+      Formatters.timeOfDayFromMinutes(w.endMinutes),
+    );
 
     return AppCard(
       onTap: () => context.push('/scheduler/window/${w.id}'),
@@ -141,7 +175,24 @@ class SchedulerPage extends ConsumerWidget {
   }
 
   Future<void> _update(WidgetRef ref, ScheduleSettings next) async {
-    await ref.read(appSettingsControllerProvider.notifier).updateScheduler(next);
+    if (_saving) return;
+    setState(() => _saving = true);
+    try {
+      await ref
+          .read(appSettingsControllerProvider.notifier)
+          .updateScheduler(next);
+    } catch (error) {
+      if (ref.context.mounted)
+        ScaffoldMessenger.of(
+          ref.context,
+        ).showSnackBar(SnackBar(content: Text('$error')));
+    } finally {
+      if (mounted)
+        setState(() {
+          _saving = false;
+          _stopMinutes = null;
+        });
+    }
   }
 
   String _daysLabel(List<int> days) {
@@ -156,8 +207,10 @@ class SchedulerPage extends ConsumerWidget {
     };
     final sorted = [...days]..sort();
     if (sorted.length == 7) return 'Every day';
-    if (sorted.length == 5 && sorted.every((d) => d >= 1 && d <= 5)) return 'Weekdays';
-    if (sorted.length == 2 && sorted.contains(6) && sorted.contains(7)) return 'Weekends';
+    if (sorted.length == 5 && sorted.every((d) => d >= 1 && d <= 5))
+      return 'Weekdays';
+    if (sorted.length == 2 && sorted.contains(6) && sorted.contains(7))
+      return 'Weekends';
     return sorted.map((d) => map[d] ?? 'Day$d').join(', ');
   }
 }
